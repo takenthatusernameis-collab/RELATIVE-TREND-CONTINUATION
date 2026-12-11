@@ -13,7 +13,7 @@ from .history import HistoryCollector
 from .paper import PATHS, PaperDatabase, stable_id
 from .reporting import export_reports
 from .signal_engine import SignalProcessor
-from .universe import PRODUCT_TYPES, classify_contract
+from .universe import PRODUCT_TYPES, classify_contract, inventory_contracts
 
 
 def _now_ms() -> int:
@@ -35,6 +35,7 @@ def _record_universe(db: PaperDatabase, client: BitgetPublicClient, now_ms: int)
         for product_type in PRODUCT_TYPES
     }
     active_usdt_symbols: list[str] = []
+    inventory_contracts(catalogues)
     counts: dict[str, int] = {}
     for product_type, rows in catalogues.items():
         counts[product_type] = len(rows)
