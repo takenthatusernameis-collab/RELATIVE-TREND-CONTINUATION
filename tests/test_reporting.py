@@ -130,7 +130,9 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
             },
         )
 
-        paths = export_reports(db, now_ms=NOW, workflow_run="test-run")
+        paths = export_reports(
+            db, now_ms=NOW + 3_000, workflow_run="test-run"
+        )
 
         status = (report_dir / "STATUS.md").read_text(encoding="utf-8")
         assert "Recent order-book health" in status
