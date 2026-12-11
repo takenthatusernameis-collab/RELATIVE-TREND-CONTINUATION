@@ -116,6 +116,7 @@ def book(
         timestamp_ms=timestamp_ms,
         bids=(BookLevel(Decimal(bid), Decimal(quantity)),),
         asks=(BookLevel(Decimal(ask), Decimal(quantity)),),
+        quantity_unit="base_coin",
     )
 
 
