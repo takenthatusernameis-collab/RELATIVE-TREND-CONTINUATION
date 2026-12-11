@@ -178,6 +178,8 @@ class PaperDatabase:
 
     def close(self) -> None:
         if self.connection:
+            if self.connection.in_transaction:
+                self.connection.commit()
             self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
             self.connection.commit()
             self.connection.close()
@@ -232,6 +234,7 @@ class PaperDatabase:
         details: Mapping[str, Any] | None = None,
     ) -> str:
         event_id = stable_id(path, event_type, reference_id, symbol or "")
+        transaction_already_open = self.connection.in_transaction
         self.connection.execute(
             """INSERT OR IGNORE INTO events(
                event_id,event_ts,path,event_type,symbol,side,quantity,price,
@@ -247,6 +250,11 @@ class PaperDatabase:
                 reference_id, _json(details or {}),
             ),
         )
+        # Standalone event writes must be durable before a later explicit
+        # BEGIN IMMEDIATE. When called inside a transaction, leave commit to
+        # the caller so the event is atomic with its related state changes.
+        if not transaction_already_open:
+            self.connection.commit()
         return event_id
 
     def record_instrument(
