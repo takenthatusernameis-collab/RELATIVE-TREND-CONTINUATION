@@ -82,7 +82,7 @@ def replay_donchian_ensemble(
                 # A completely flat close channel is not a directional breakout.
                 # This prevents stable-price/inactive contracts from alternating into
                 # synthetic positions merely because close == upper == lower.
-                has_price_range = max(current_window) > min(current_window)
+                has_price_range = upper > lower or max(current_window) > min(current_window)
                 if has_price_range and close >= upper:
                     direction = 1
                     trailing_stop = current_midpoint
