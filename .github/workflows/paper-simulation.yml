@@ -27,12 +27,13 @@ jobs:
         env:
           REPOSITORY: ${{ github.repository }}
           COMMIT_SHA: ${{ github.sha }}
+        shell: bash
         run: |
           set -euo pipefail
           curl --fail --silent --show-error --location --retry 3 \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $@{GH_TOKEN}" \
-            "https://api.github.com/repos/$@{REPOSITORY}/tarball/$@{COMMIT_SHA}" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${REPOSITORY}/tarball/${COMMIT_SHA}" \
             -o /tmp/source.tar.gz
           mkdir -p strategy
           tar -xzf /tmp/source.tar.gz --strip-components=1 -C strategy
@@ -61,17 +62,18 @@ jobs:
       - name: Restore SQLite paper state
         env:
           REPOSITORY: ${{ github.repository }}
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p strategy/state
           STATE_PATH="state/relative_trend.sqlite3.gz.b64"
-          URL="https://api.github.com/repos/$@{REPOSITORY}/contents/$@{STATE_PATH}?ref=paper-state"
+          URL="https://api.github.com/repos/${REPOSITORY}/contents/${STATE_PATH}?ref=paper-state"
           HTTP_CODE="$(curl --silent --show-error \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer $@{GH_TOKEN}" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
             -o /tmp/paper-state-response.json \
-            -w "%{http_code}" "$@{URL}")"
-          if [ "$@{HTTP_CODE}" = "200" ]; then
+            -w "%{http_code}" "${URL}")"
+          if [ "${HTTP_CODE}" = "200" ]; then
             jq -r '.content' /tmp/paper-state-response.json \
               | tr -d '\n' \
               | base64 --decode \
@@ -79,11 +81,11 @@ jobs:
               | gzip --decompress \
               > strategy/state/relative_trend.sqlite3
             echo "Restored persistent SQLite paper state."
-          elif [ "$@{HTTP_CODE}" = "404" ]; then
-            echo "No previous state file; first paper cycle initializes $100 per path."
+          elif [ "${HTTP_CODE}" = "404" ]; then
+            echo "No previous state file; first paper cycle initializes 100 USDT per path."
           else
             cat /tmp/paper-state-response.json
-            echo "Unexpected paper-state restore HTTP status: $@{HTTP_CODE}" >&2
+            echo "Unexpected paper-state restore HTTP status: ${HTTP_CODE}" >&2
             exit 1
           fi
 
@@ -91,11 +93,12 @@ jobs:
         id: cycle
         working-directory: strategy
         continue-on-error: true
+        shell: bash
         run: |
           set +e
           python scripts/paper_cycle.py
           CYCLE_EXIT_CODE=$?
-          echo "exit_code=$@{CYCLE_EXIT_CODE}" >> "$@{GITHUB_OUTPUT}"
+          echo "exit_code=${CYCLE_EXIT_CODE}" >> "${GITHUB_OUTPUT}"
           exit 0
 
       - name: Persist SQLite state and publish reports
@@ -104,45 +107,60 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           SOURCE_SHA: ${{ github.sha }}
           CYCLE_EXIT_CODE: ${{ steps.cycle.outputs.exit_code }}
+        shell: bash
         run: |
           set -euo pipefail
-          API_ROOT="https://api.github.com/repos/$@{REPOSITORY}"
+          API_ROOT="https://api.github.com/repos/${REPOSITORY}"
 
           push_file() {
-            local branch="$@{1}"
-            local path="$@{2}"
-            local source="$@{3}"
-            local message="$@{4}"
-            local url="$@{API_ROOT}/contents/$@{path}"
-            local existing sha content payload response
+            local branch="$1"
+            local path="$2"
+            local source="$3"
+            local message="$4"
+            local url="${API_ROOT}/contents/${path}"
+            local existing sha content existing_content payload response
 
-            existing="$(curl --silent --show-error \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $@{GH_TOKEN}" \
-              "$@{url}?ref=$@{branch}")"
-            sha="$(printf '%s' "$@{existing}" | jq -r '.sha // empty')"
-            content="$(base64 --wrap=0 "$@{source}")"
-            payload="$(jq -cn \
-              --arg message "$@{message}" \
-              --arg content "$@{content}" \
-              --arg branch "$@{branch}" \
-              --arg sha "$@{sha}" \
-              '{message:$message,content:$content,branch:$branch} +
-               (if $sha == "" then {} else {sha:$sha} end)')"
-            response="$(curl --fail --silent --show-error --location \
-              -X PUT \
-              -H "Accept: application/vnd.github+json" \
-              -H "Authorization: Bearer $@{GH_TOKEN}" \
-              -H "X-GitHub-Api-Version: 2022-11-28" \
-              -d "$@{payload}" \
-              "$@{url}")"
-            printf '%s' "$@{response}" | jq -e '.commit.sha' >/dev/null
+            content="$(base64 --wrap=0 "${source}")"
+            for attempt in 1 2 3 4 5; do
+              existing="$(curl --silent --show-error \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                "${url}?ref=${branch}")"
+              sha="$(printf '%s' "${existing}" | jq -r '.sha // empty')"
+              existing_content="$(printf '%s' "${existing}" | jq -r '.content // empty' | tr -d '\n')"
+              if [ -n "${existing_content}" ] && [ "${existing_content}" = "${content}" ]; then
+                echo "Unchanged: ${branch}:${path}"
+                return 0
+              fi
+
+              payload="$(jq -cn \
+                --arg message "${message}" \
+                --arg content "${content}" \
+                --arg branch "${branch}" \
+                --arg sha "${sha}" \
+                '{message:$message,content:$content,branch:$branch} +
+                 (if $sha == "" then {} else {sha:$sha} end)')"
+              response="$(curl --silent --show-error --location \
+                -X PUT \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "X-GitHub-Api-Version: 2022-11-28" \
+                -d "${payload}" \
+                "${url}")"
+              if printf '%s' "${response}" | jq -e '.commit.sha' >/dev/null; then
+                echo "Published: ${branch}:${path}"
+                return 0
+              fi
+              echo "GitHub contents update attempt ${attempt}/5 failed for ${branch}:${path}: ${response}" >&2
+              sleep "${attempt}"
+            done
+            return 1
           }
 
           DB_PATH="strategy/state/relative_trend.sqlite3"
-          if [ -f "$@{DB_PATH}" ]; then
+          if [ -f "${DB_PATH}" ]; then
             mkdir -p /tmp/paper-persist
-            gzip --stdout "$@{DB_PATH}" > /tmp/paper-persist/state.sqlite3.gz
+            gzip --stdout "${DB_PATH}" > /tmp/paper-persist/state.sqlite3.gz
             # The state branch stores ASCII base64(gzip(SQLite)); the Contents
             # API applies its own outer base64 layer when writing that text file.
             base64 --wrap=0 /tmp/paper-persist/state.sqlite3.gz \
@@ -165,15 +183,15 @@ jobs:
             market_universe.csv \
             candidate_queue.csv
           do
-            source="strategy/reports/$@{report}"
-            if [ -f "$@{source}" ]; then
-              push_file "main" "reports/$@{report}" "$@{source}" \
-                "Publish latest Bitget paper simulation $@{report}"
+            source="strategy/reports/${report}"
+            if [ -f "${source}" ]; then
+              push_file "main" "reports/${report}" "${source}" \
+                "Publish latest Bitget paper simulation ${report}"
             fi
           done
 
-          echo "Source commit: $@{SOURCE_SHA}"
-          echo "Paper cycle exit code: $@{CYCLE_EXIT_CODE:-not reported}"
+          echo "Source commit: ${SOURCE_SHA}"
+          echo "Paper cycle exit code: ${CYCLE_EXIT_CODE:-not reported}"
 
       - name: Fail job when the paper cycle failed
         if: steps.cycle.outputs.exit_code != '0'
