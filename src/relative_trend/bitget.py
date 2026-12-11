@@ -135,9 +135,9 @@ class BitgetPublicClient:
             {"productType": product_type},
         )
         rows = payload.get("data")
-        if not isinstance(rows, list):
-            raise BitgetAPIError("contract response data is not a list")
-        return [row for row in rows if isinstance(row, dict)]
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise BitgetAPIError("contract response must be a list of objects")
+        return rows
 
     def get_all_tickers(self, product_type: str) -> list[dict[str, Any]]:
         payload = self.get_json(
@@ -145,9 +145,9 @@ class BitgetPublicClient:
             {"productType": product_type},
         )
         rows = payload.get("data")
-        if not isinstance(rows, list):
-            raise BitgetAPIError("ticker response data is not a list")
-        return [row for row in rows if isinstance(row, dict)]
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise BitgetAPIError("ticker response must be a list of objects")
+        return rows
 
     def get_depth(
         self,
@@ -279,13 +279,13 @@ class BitgetPublicClient:
         if not isinstance(data, dict):
             raise BitgetAPIError(f"funding history response is invalid for {symbol}")
         rows = data.get("resultList")
-        if not isinstance(rows, list):
-            raise BitgetAPIError(f"funding history resultList is missing for {symbol}")
+        if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+            raise BitgetAPIError(f"funding history resultList is invalid for {symbol}")
         next_cursor = data.get("nextCursor")
         if next_cursor in (None, "") and len(rows) == limit and cursor < 100:
             # Bitget documents cursor as a page number; older responses omit nextCursor.
             next_cursor = cursor + 1
         return (
-            [row for row in rows if isinstance(row, dict)],
+            rows,
             None if next_cursor in (None, "") else str(next_cursor),
         )
