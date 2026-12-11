@@ -69,31 +69,61 @@ jobs:
 
       - name: Restore SQLite paper state
         env:
-          REPOSITORY: ${{ github.repository }}
+          REPOSITORY: \${{ github.repository }}
         shell: bash
         run: |
           set -euo pipefail
-          mkdir -p strategy/state
-          STATE_PATH="state/relative_trend.sqlite3.gz.b64"
-          URL="https://api.github.com/repos/${REPOSITORY}/contents/${STATE_PATH}?ref=paper-state"
+          mkdir -p strategy/state /tmp/paper-restore
+          API_ROOT="https://api.github.com/repos/\${REPOSITORY}"
+          MANIFEST_URL="\${API_ROOT}/contents/state/latest.json?ref=paper-state"
           HTTP_CODE="$(curl --silent --show-error \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer ${GH_TOKEN}" \
-            -o /tmp/paper-state-response.json \
-            -w "%{http_code}" "${URL}")"
-          if [ "${HTTP_CODE}" = "200" ]; then
-            jq -r '.content' /tmp/paper-state-response.json \
-              | tr -d '\n' \
-              | base64 --decode \
-              | base64 --decode \
-              | gzip --decompress \
+            -H "Authorization: Bearer \${GH_TOKEN}" \
+            -o /tmp/paper-restore/manifest-response.json \
+            -w "%{http_code}" "\${MANIFEST_URL}")"
+
+          if [ "\${HTTP_CODE}" = "200" ]; then
+            jq -r '.content' /tmp/paper-restore/manifest-response.json \
+              | base64 --decode > /tmp/paper-restore/manifest.json
+            SNAPSHOT_ID="$(jq -er '.snapshot_id' /tmp/paper-restore/manifest.json)"
+            PARTS="$(jq -er '.parts | select(type == "number" and . > 0 and . < 10000)' /tmp/paper-restore/manifest.json)"
+            EXPECTED_SHA="$(jq -er '.sha256_gzip' /tmp/paper-restore/manifest.json)"
+            : > /tmp/paper-restore/state.b64
+
+            for ((index=0; index<PARTS; index++)); do
+              PART_NAME="$(printf 'chunk_%04d.b64' "\${index}")"
+              PART_PATH="state/snapshots/\${SNAPSHOT_ID}/\${PART_NAME}"
+              PART_URL="\${API_ROOT}/contents/\${PART_PATH}?ref=paper-state"
+              PART_HTTP="$(curl --silent --show-error \
+                -H "Accept: application/vnd.github+json" \
+                -H "Authorization: Bearer \${GH_TOKEN}" \
+                -o /tmp/paper-restore/part.json \
+                -w "%{http_code}" "\${PART_URL}")"
+              if [ "\${PART_HTTP}" != "200" ]; then
+                cat /tmp/paper-restore/part.json
+                echo "Missing paper-state chunk: \${PART_PATH}" >&2
+                exit 1
+              fi
+              jq -r '.content' /tmp/paper-restore/part.json \
+                | tr -d '\n' \
+                | base64 --decode >> /tmp/paper-restore/state.b64
+            done
+
+            base64 --decode /tmp/paper-restore/state.b64 \
+              > /tmp/paper-restore/state.sqlite3.gz
+            ACTUAL_SHA="$(sha256sum /tmp/paper-restore/state.sqlite3.gz | cut -d ' ' -f1)"
+            if [ "\${ACTUAL_SHA}" != "\${EXPECTED_SHA}" ]; then
+              echo "Paper-state snapshot checksum mismatch." >&2
+              exit 1
+            fi
+            gzip --decompress --stdout /tmp/paper-restore/state.sqlite3.gz \
               > strategy/state/relative_trend.sqlite3
-            echo "Restored persistent SQLite paper state."
-          elif [ "${HTTP_CODE}" = "404" ]; then
-            echo "No previous state file; first paper cycle initializes 100 USDT per path."
+            echo "Restored paper-state snapshot \${SNAPSHOT_ID} (\${PARTS} chunks)."
+          elif [ "\${HTTP_CODE}" = "404" ]; then
+            echo "No previous state manifest; first paper cycle initializes both 100 USDT paths."
           else
-            cat /tmp/paper-state-response.json
-            echo "Unexpected paper-state restore HTTP status: ${HTTP_CODE}" >&2
+            cat /tmp/paper-restore/manifest-response.json
+            echo "Unexpected paper-state manifest HTTP status: \${HTTP_CODE}" >&2
             exit 1
           fi
 
@@ -112,71 +142,140 @@ jobs:
       - name: Persist SQLite state and publish reports
         if: always()
         env:
-          REPOSITORY: ${{ github.repository }}
-          SOURCE_SHA: ${{ github.sha }}
-          CYCLE_EXIT_CODE: ${{ steps.cycle.outputs.exit_code }}
+          REPOSITORY: \${{ github.repository }}
+          SOURCE_SHA: \${{ github.sha }}
+          RUN_ID: \${{ github.run_id }}
+          RUN_ATTEMPT: \${{ github.run_attempt }}
+          CYCLE_EXIT_CODE: \${{ steps.cycle.outputs.exit_code }}
         shell: bash
         run: |
           set -euo pipefail
-          API_ROOT="https://api.github.com/repos/${REPOSITORY}"
+          API_ROOT="https://api.github.com/repos/\${REPOSITORY}"
 
           push_file() {
             local branch="$1"
             local path="$2"
             local source="$3"
             local message="$4"
-            local url="${API_ROOT}/contents/${path}"
-            local existing sha content existing_content payload response
+            local url="\${API_ROOT}/contents/\${path}"
+            local workdir encoded_file payload_file response_file existing_file
+            local sha http_code response
 
-            content="$(base64 --wrap=0 "${source}")"
+            workdir="$(mktemp -d)"
+            encoded_file="\${workdir}/content.b64"
+            payload_file="\${workdir}/payload.json"
+            response_file="\${workdir}/response.json"
+            existing_file="\${workdir}/existing"
+
+            base64 --wrap=0 "\${source}" > "\${encoded_file}"
             for attempt in 1 2 3 4 5; do
-              existing="$(curl --silent --show-error \
+              http_code="$(curl --silent --show-error \
                 -H "Accept: application/vnd.github+json" \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
-                "${url}?ref=${branch}")"
-              sha="$(printf '%s' "${existing}" | jq -r '.sha // empty')"
-              existing_content="$(printf '%s' "${existing}" | jq -r '.content // empty' | tr -d '\n')"
-              if [ -n "${existing_content}" ] && [ "${existing_content}" = "${content}" ]; then
-                echo "Unchanged: ${branch}:${path}"
-                return 0
+                -H "Authorization: Bearer \${GH_TOKEN}" \
+                -o "\${response_file}" \
+                -w "%{http_code}" "\${url}?ref=\${branch}")"
+              sha="$(jq -r '.sha // empty' "\${response_file}")"
+
+              if [ "\${http_code}" = "200" ] && [ -n "\${sha}" ]; then
+                # Normal JSON contents are returned for small files. For files
+                # over the API's inline-content threshold, fetch the raw bytes.
+                if jq -e '.content != null and .content != ""' "\${response_file}" >/dev/null; then
+                  jq -r '.content' "\${response_file}" \
+                    | tr -d '\n' \
+                    | base64 --decode > "\${existing_file}"
+                else
+                  curl --fail --silent --show-error --location \
+                    -H "Accept: application/vnd.github.raw+json" \
+                    -H "Authorization: Bearer \${GH_TOKEN}" \
+                    "\${url}?ref=\${branch}" > "\${existing_file}"
+                fi
+                if cmp -s "\${source}" "\${existing_file}"; then
+                  echo "Unchanged: \${branch}:\${path}"
+                  rm -rf "\${workdir}"
+                  return 0
+                fi
+              elif [ "\${http_code}" != "404" ]; then
+                cat "\${response_file}" >&2
+                echo "Cannot read existing GitHub path \${branch}:\${path} (HTTP \${http_code})" >&2
+                rm -rf "\${workdir}"
+                return 1
               fi
 
-              payload="$(jq -cn \
-                --arg message "${message}" \
-                --arg content "${content}" \
-                --arg branch "${branch}" \
-                --arg sha "${sha}" \
+              jq -cn \
+                --arg message "\${message}" \
+                --rawfile content "\${encoded_file}" \
+                --arg branch "\${branch}" \
+                --arg sha "\${sha}" \
                 '{message:$message,content:$content,branch:$branch} +
-                 (if $sha == "" then {} else {sha:$sha} end)')"
+                 (if $sha == "" then {} else {sha:$sha} end)' \
+                > "\${payload_file}"
+
               response="$(curl --silent --show-error --location \
                 -X PUT \
                 -H "Accept: application/vnd.github+json" \
-                -H "Authorization: Bearer ${GH_TOKEN}" \
+                -H "Authorization: Bearer \${GH_TOKEN}" \
                 -H "X-GitHub-Api-Version: 2022-11-28" \
-                -d "${payload}" \
-                "${url}")"
-              if printf '%s' "${response}" | jq -e '.commit.sha' >/dev/null; then
-                echo "Published: ${branch}:${path}"
+                --data-binary "@\${payload_file}" \
+                "\${url}")"
+              if printf '%s' "\${response}" | jq -e '.commit.sha' >/dev/null; then
+                echo "Published: \${branch}:\${path}"
+                rm -rf "\${workdir}"
                 return 0
               fi
-              echo "GitHub contents update attempt ${attempt}/5 failed for ${branch}:${path}: ${response}" >&2
-              sleep "${attempt}"
+              echo "GitHub contents update attempt \${attempt}/5 failed for \${branch}:\${path}: \${response}" >&2
+              sleep "\${attempt}"
             done
+            rm -rf "\${workdir}"
             return 1
           }
 
           DB_PATH="strategy/state/relative_trend.sqlite3"
-          if [ -f "${DB_PATH}" ]; then
+          if [ -f "\${DB_PATH}" ]; then
             mkdir -p /tmp/paper-persist
-            gzip --stdout "${DB_PATH}" > /tmp/paper-persist/state.sqlite3.gz
-            # The state branch stores ASCII base64(gzip(SQLite)); the Contents
-            # API applies its own outer base64 layer when writing that text file.
+            gzip --stdout "\${DB_PATH}" > /tmp/paper-persist/state.sqlite3.gz
             base64 --wrap=0 /tmp/paper-persist/state.sqlite3.gz \
               > /tmp/paper-persist/state.sqlite3.gz.b64
-            push_file "paper-state" \
-              "state/relative_trend.sqlite3.gz.b64" \
-              "/tmp/paper-persist/state.sqlite3.gz.b64" \
-              "Persist live paper simulation state"
+
+            SNAPSHOT_ID="\${SOURCE_SHA}-\${RUN_ID}-\${RUN_ATTEMPT}"
+            SNAPSHOT_DIR="state/snapshots/\${SNAPSHOT_ID}"
+            split -b 262144 -d -a 4 \
+              /tmp/paper-persist/state.sqlite3.gz.b64 \
+              /tmp/paper-persist/chunk_
+            PARTS=0
+            for chunk in /tmp/paper-persist/chunk_*; do
+              [ -f "\${chunk}" ] || continue
+              PART_NAME="$(printf 'chunk_%04d.b64' "\${PARTS}")"
+              push_file "paper-state" "\${SNAPSHOT_DIR}/\${PART_NAME}" "\${chunk}" \
+                "Persist paper state snapshot \${SNAPSHOT_ID} part \${PARTS}"
+              PARTS=$((PARTS + 1))
+            done
+            if [ "\${PARTS}" -lt 1 ]; then
+              echo "Paper state snapshot produced no chunks." >&2
+              exit 1
+            fi
+
+            jq -n \
+              --arg snapshot_id "\${SNAPSHOT_ID}" \
+              --arg source_sha "\${SOURCE_SHA}" \
+              --arg run_id "\${RUN_ID}" \
+              --arg run_attempt "\${RUN_ATTEMPT}" \
+              --arg sha256_gzip "$(sha256sum /tmp/paper-persist/state.sqlite3.gz | cut -d ' ' -f1)" \
+              --arg created_at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+              --argjson parts "\${PARTS}" \
+              '{
+                schema_version: 1,
+                snapshot_id: $snapshot_id,
+                source_sha: $source_sha,
+                run_id: $run_id,
+                run_attempt: $run_attempt,
+                created_at_utc: $created_at,
+                parts: $parts,
+                sha256_gzip: $sha256_gzip
+              }' > /tmp/paper-persist/latest.json
+            # Publish the pointer only after every immutable chunk is committed.
+            push_file "paper-state" "state/latest.json" \
+              "/tmp/paper-persist/latest.json" \
+              "Publish complete paper-state snapshot manifest"
           else
             echo "No SQLite file was created; skipping state persistence." >&2
           fi
@@ -191,15 +290,15 @@ jobs:
             market_universe.csv \
             candidate_queue.csv
           do
-            source="strategy/reports/${report}"
-            if [ -f "${source}" ]; then
-              push_file "main" "reports/${report}" "${source}" \
-                "Publish latest Bitget paper simulation ${report}"
+            source="strategy/reports/\${report}"
+            if [ -f "\${source}" ]; then
+              push_file "main" "reports/\${report}" "\${source}" \
+                "Publish latest Bitget paper simulation \${report}"
             fi
           done
 
-          echo "Source commit: ${SOURCE_SHA}"
-          echo "Paper cycle exit code: ${CYCLE_EXIT_CODE:-not reported}"
+          echo "Source commit: \${SOURCE_SHA}"
+          echo "Paper cycle exit code: \${CYCLE_EXIT_CODE:-not reported}"
 
       - name: Fail job when the paper cycle failed
         if: steps.cycle.outputs.exit_code != '0'
