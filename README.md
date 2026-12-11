@@ -59,7 +59,11 @@ Python 3.12 is the reference runtime.
     ruff check .
     pytest
 
-The local tests use deterministic fixtures. Public-API preflight is a separate, explicit network operation and must not create paper positions.
+The local tests use deterministic fixtures. Run the public-only Bitget preflight separately:
+
+    python scripts/bitget_preflight.py --output reports/preflight/bitget-latest.json
+
+The preflight is also available as a manual GitHub Actions workflow. It inventories all product catalogues and samples market-data schemas; it does not create paper positions. The preflight deliberately blocks execution until the Bitget merge-depth quantity unit is explicitly confirmed.
 
 ## Research interpretation
 
