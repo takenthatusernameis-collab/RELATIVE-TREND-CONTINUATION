@@ -96,26 +96,39 @@ def test_contract_duplicate_within_category_fails_closed() -> None:
         )
 
 
-def test_bitget_merge_depth_quantity_remains_unverified(
+def test_v3_usdt_orderbook_uses_inferred_base_coin_quantities(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = BitgetPublicClient()
-    monkeypatch.setattr(
-        client,
-        "get_json",
-        lambda path, params: {
+    requests: list[tuple[str, dict[str, str | int]]] = []
+
+    def fake_get_json(path: str, params: dict[str, str | int]) -> dict[str, Any]:
+        requests.append((path, params))
+        return {
             "code": "00000",
             "data": {
-                "asks": [["101", "10.000"]],
-                "bids": [["100", "20.000"]],
+                "a": [["101", "10.000"]],
+                "b": [["100", "20.000"]],
                 "ts": "1700000000000",
             },
-        },
-    )
+        }
+
+    monkeypatch.setattr(client, "get_json", fake_get_json)
     book = client.get_depth("BTCUSDT", "USDT-FUTURES")
-    assert book.quantity_unit == "unverified"
+
+    assert requests == [(
+        "/api/v3/market/orderbook",
+        {"category": "USDT-FUTURES", "symbol": "BTCUSDT", "limit": "1000"},
+    )]
+    assert book.quantity_unit == "base_coin"
     assert book.asks[0].base_quantity == Decimal("10.000")
     assert book.bids[0].base_quantity == Decimal("20.000")
+
+
+def test_v3_orderbook_rejects_unvalidated_non_usdt_product_types() -> None:
+    client = BitgetPublicClient()
+    with pytest.raises(ValueError, match="only for USDT-FUTURES"):
+        client.get_depth("BTCUSD", "COIN-FUTURES")
 
 
 def test_bitget_history_candle_parser(monkeypatch: pytest.MonkeyPatch) -> None:
