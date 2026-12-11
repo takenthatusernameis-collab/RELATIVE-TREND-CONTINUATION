@@ -1,4 +1,5 @@
 from relative_trend.history import (
+    DAILY_PAGE_CANDLES,
     DAY_MS,
     HOUR_MS,
     HOURLY_PAGE_CANDLES,
