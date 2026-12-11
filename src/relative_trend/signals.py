@@ -1,9 +1,9 @@
 """Pure, causal trend and pullback calculations."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from math import isfinite, log
 from statistics import mean, stdev
-from typing import Sequence
 
 from .models import (
     Candidate,
