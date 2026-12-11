@@ -153,6 +153,8 @@ class BitgetPublicClient:
         self,
         symbol: str,
         product_type: str = "USDT-FUTURES",
+        *,
+        quantity_unit_confirmed: bool = False,
     ) -> BookSnapshot:
         payload = self.get_json(
             "/api/v2/mix/market/merge-depth",
@@ -188,6 +190,7 @@ class BitgetPublicClient:
             timestamp_ms=timestamp,
             bids=bids,
             asks=asks,
+            quantity_unit="base_coin" if quantity_unit_confirmed else "unverified",
         )
 
     def get_history_candles(
@@ -279,6 +282,9 @@ class BitgetPublicClient:
         if not isinstance(rows, list):
             raise BitgetAPIError(f"funding history resultList is missing for {symbol}")
         next_cursor = data.get("nextCursor")
+        if next_cursor in (None, "") and len(rows) == limit and cursor < 100:
+            # Bitget documents cursor as a page number; older responses omit nextCursor.
+            next_cursor = cursor + 1
         return (
             [row for row in rows if isinstance(row, dict)],
             None if next_cursor in (None, "") else str(next_cursor),
