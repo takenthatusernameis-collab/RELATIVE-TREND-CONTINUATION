@@ -1,0 +1,1 @@
+position_id,pair_id,path,symbol,side,quantity,entry_price,entry_time_utc,entry_fee,entry_notional,exit_price,exit_time_utc,gross_realized_pnl,exit_fee,realized_pnl_to_date,rebalancing_fee,funding_pnl,net_realized_pnl,close_reason,is_open
