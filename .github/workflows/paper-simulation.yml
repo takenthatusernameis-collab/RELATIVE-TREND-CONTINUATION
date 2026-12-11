@@ -28,7 +28,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       PAPER_DB_PATH: state/relative_trend.sqlite3
-      PAPER_HISTORY_BATCH: "20"
+      PAPER_HISTORY_BATCH: "30"
       PAPER_SIGNAL_BATCH: "100"
     steps:
       - name: Download exact strategy source snapshot
