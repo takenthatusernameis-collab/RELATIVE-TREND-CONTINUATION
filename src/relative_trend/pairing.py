@@ -14,8 +14,8 @@ def select_candidate_pair(
     short_candidates: Sequence[Candidate],
     *,
     now_ms: int,
-    current_long_votes: Mapping[str, int] | None = None,
-    current_short_votes: Mapping[str, int] | None = None,
+    current_long_votes: Mapping[str, int],
+    current_short_votes: Mapping[str, int],
     max_event_gap_ms: int = MAX_PAIR_EVENT_GAP_MS,
 ) -> CandidatePair | None:
     """Return the single best valid pair using the frozen v0.1 tie-break order."""
@@ -27,20 +27,14 @@ def select_candidate_pair(
         for candidate in long_candidates
         if candidate.direction == "long"
         and candidate.is_valid_at(now_ms)
-        and (
-            current_long_votes is None
-            or current_long_votes.get(candidate.symbol, 0) >= 5
-        )
+        and current_long_votes.get(candidate.symbol, 0) >= 5
     ]
     valid_shorts = [
         candidate
         for candidate in short_candidates
         if candidate.direction == "short"
         and candidate.is_valid_at(now_ms)
-        and (
-            current_short_votes is None
-            or current_short_votes.get(candidate.symbol, 0) >= 5
-        )
+        and current_short_votes.get(candidate.symbol, 0) >= 5
     ]
 
     choices: list[tuple[tuple[object, ...], Candidate, Candidate]] = []
