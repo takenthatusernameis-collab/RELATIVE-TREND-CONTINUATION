@@ -15,8 +15,8 @@
 
 - [x] Python 3.12 package builds and installs in GitHub Actions.
 - [x] Ruff lint passes.
-- [x] 34 deterministic tests pass.
-- [x] Tests run: https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48824512489
+- [x] 40 deterministic tests pass (including causal stop timing, flat-channel and fail-closed data checks).
+- [x] Tests run: https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48826110967
 
 ### Bitget public API preflight
 
@@ -25,7 +25,8 @@
 - [x] All 926 currently eligible USDT-FUTURES perpetuals reconciled to the USDT tickers endpoint; zero missing tickers and zero unexpected tickers.
 - [x] Diagnostic samples at low, median and high reported turnover returned ordered, non-crossed merge-depth books, 1H and 1Dutc candles, current funding and historical funding response schemas.
 - [x] Contract execution metadata required by the first adapter pass was present for all three diagnostic sample contracts.
-- [x] Full JSON inventory and sample evidence uploaded as a GitHub Actions artifact: https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48823463251
+- [x] Full JSON inventory and sample evidence uploaded as a GitHub Actions artifact: https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48826110938
+- [x] Refreshed preflight confirms zero malformed catalogue/ticker/funding rows; depth quantity units remain explicitly unverified and execution remains BLOCKED.
 
 ### Important preflight limitations
 
