@@ -136,7 +136,7 @@ class PaperEngine:
         )
 
     def attempt_pair_entry(self, pair: CandidatePair, now_ms: int) -> dict[str, str]:
-        """Attempt one all-or-none pair independently in each flat paper path."""
+        """Simulate both portfolio paths first; persist both or neither."""
         pair_id = stable_id(
             "pair",
             pair.long_candidate.symbol,
@@ -144,12 +144,34 @@ class PaperEngine:
             pair.short_candidate.symbol,
             pair.short_candidate.event_timestamp_ms,
         )
-        outcome: dict[str, str] = {}
-        for path in PATHS:
-            if self.db.open_positions(path):
-                outcome[path] = "already_open"
-        if all(path in outcome for path in PATHS):
-            return outcome
+        open_by_path = {
+            path: self.db.open_positions(path)
+            for path in PATHS
+        }
+        active_paths = [path for path in PATHS if open_by_path[path]]
+        if active_paths:
+            pair_ids = {
+                str(row["pair_id"])
+                for path in active_paths
+                for row in open_by_path[path]
+            }
+            if len(active_paths) == 2 and pair_ids == {pair_id}:
+                self.signals.consume_pair(pair, pair_id)
+                return {path: "already_open" for path in PATHS}
+            for path in PATHS:
+                self.db.append_event(
+                    event_ts=now_ms,
+                    path=path,
+                    event_type="PORTFOLIO_PATH_SYNC_BLOCKED",
+                    reference_id=f"{pair_id}:{now_ms // 300_000}",
+                    details={
+                        "open_paths": active_paths,
+                        "existing_pair_ids": sorted(pair_ids),
+                        "candidate_pair_id": pair_id,
+                        "reason": "parallel_paths_must_follow_the_same_pair",
+                    },
+                )
+            return {path: "blocked_path_mismatch" for path in PATHS}
 
         try:
             long_metadata = _contract_row(self.db, pair.long_candidate.symbol)
@@ -159,12 +181,10 @@ class PaperEngine:
         except Exception as exc:
             reason = f"{type(exc).__name__}: {exc}"
             for path in PATHS:
-                if path not in outcome:
-                    self._record_attempt_block(
-                        path=path, now_ms=now_ms, pair_id=pair_id, reason=reason
-                    )
-                    outcome[path] = "blocked"
-            return outcome
+                self._record_attempt_block(
+                    path=path, now_ms=now_ms, pair_id=pair_id, reason=reason
+                )
+            return {path: "blocked" for path in PATHS}
 
         common_kwargs = {
             "long_book": long_book,
@@ -173,56 +193,40 @@ class PaperEngine:
             **_target_kwargs(long_metadata, "long"),
             **_target_kwargs(short_metadata, "short"),
         }
-        for path in PATHS:
-            if path in outcome:
-                continue
-            nav = self.db.cash(path)
-            if nav <= 0:
-                self._record_attempt_block(
-                    path=path, now_ms=now_ms, pair_id=pair_id,
-                    reason="non_positive_paper_NAV",
-                )
-                outcome[path] = "blocked"
-                continue
-            if path == "equal_exposure":
-                long_target = nav / Decimal("2")
-                short_target = nav / Decimal("2")
-                risk_details: dict[str, Any] = {
-                    "sizing": "equal_dollar",
-                    "gross_leverage": 1.0,
-                    "risk_matched": True,
-                }
-                mismatch = Decimal("0.01")
-            else:
-                try:
+        prepared: dict[str, dict[str, Any]] = {}
+        outcomes: dict[str, str] = {}
+        fills_by_path: dict[str, tuple[Fill, Fill]] = {}
+        try:
+            for path in PATHS:
+                nav = self.db.cash(path)
+                if nav <= 0:
+                    raise ValueError(f"{path} has non-positive paper NAV")
+                if path == "equal_exposure":
+                    long_target = nav / Decimal("2")
+                    short_target = nav / Decimal("2")
+                    risk_details: dict[str, Any] = {
+                        "sizing": "equal_dollar",
+                        "gross_leverage": 1.0,
+                        "risk_matched": True,
+                    }
+                    mismatch = Decimal("0.01")
+                else:
                     long_target, short_target, risk_details = _risk_matched_targets(
                         self.db,
                         long_symbol=pair.long_candidate.symbol,
                         short_symbol=pair.short_candidate.symbol,
                         nav=nav,
                     )
-                except Exception as exc:
-                    reason = f"inverse_vol_sizing_unavailable: {type(exc).__name__}: {exc}"
-                    self._record_attempt_block(
-                        path=path, now_ms=now_ms, pair_id=pair_id,
-                        reason=reason,
-                    )
-                    outcome[path] = "blocked"
-                    continue
-                mismatch = None
-
-            try:
+                    mismatch = None
                 long_fill, short_fill = simulate_pair_entry_targets(
                     **common_kwargs,
                     long_target_notional_usdt=long_target,
                     short_target_notional_usdt=short_target,
                     max_notional_mismatch=mismatch,
                 )
-                self.db.open_pair(
-                    path=path,
-                    pair_id=pair_id,
-                    event_ts=now_ms,
-                    legs=[
+                fills_by_path[path] = (long_fill, short_fill)
+                prepared[path] = {
+                    "legs": [
                         {
                             "symbol": pair.long_candidate.symbol,
                             "side": "long",
@@ -238,45 +242,52 @@ class PaperEngine:
                             "fee": short_fill.fee_usdt,
                         },
                     ],
-                    details={
+                    "details": {
                         "long_event_ts": pair.long_candidate.event_timestamp_ms,
                         "short_event_ts": pair.short_candidate.event_timestamp_ms,
                         **risk_details,
                     },
-                )
-                if path == "inverse_volatility" and not risk_details["risk_matched"]:
+                }
+            self.db.open_pairs_atomically(
+                pair_id=pair_id,
+                event_ts=now_ms,
+                paths=prepared,
+            )
+            for path in PATHS:
+                risk = prepared[path]["details"]
+                if path == "inverse_volatility" and not risk["risk_matched"]:
                     self.db.append_event(
                         event_ts=now_ms,
                         path=path,
                         event_type="RISK_MATCHING_CAP_BINDING",
                         reference_id=pair_id,
-                        details=risk_details,
+                        details=risk,
                     )
-                outcome[path] = "opened"
-            except Exception as exc:
-                reason = f"{type(exc).__name__}: {exc}"
+                outcomes[path] = "opened"
+            self.signals.consume_pair(pair, pair_id)
+        except Exception as exc:
+            reason = f"{type(exc).__name__}: {exc}"
+            for path in PATHS:
                 self._record_attempt_block(
                     path=path,
                     now_ms=now_ms,
                     pair_id=pair_id,
                     reason=reason,
+                    details=prepared.get(path, {}).get("details", {}),
+                )
+                self.db.append_event(
+                    event_ts=now_ms,
+                    path=path,
+                    event_type="PAIRED_ENTRY_ABORTED",
+                    reference_id=f"{pair_id}:{now_ms // 300_000}",
                     details={
-                        "long_target_notional_usdt": str(long_target),
-                        "short_target_notional_usdt": str(short_target),
-                        **risk_details,
+                        "reason": reason,
+                        "both_paths_must_open": True,
+                        "partial_entries_persisted": False,
                     },
                 )
-                outcome[path] = "blocked"
-
-        # Both sizing paths reuse the same signal, but each must independently
-        # open successfully before the pair's candidates are consumed.
-        both_paths_opened = all(
-            any(str(row["pair_id"]) == pair_id for row in self.db.open_positions(path))
-            for path in PATHS
-        )
-        if both_paths_opened:
-            self.signals.consume_pair(pair, pair_id)
-        return outcome
+                outcomes[path] = "blocked"
+        return outcomes
 
     def request_daily_exits(self, now_ms: int) -> dict[str, str]:
         """Create a paired exit event only after a new completed daily candle."""
