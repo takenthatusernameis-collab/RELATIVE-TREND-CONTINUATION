@@ -101,11 +101,12 @@ Acceptance: scheduled run is repeatable and idempotent; a run reports its run ID
 ## Stage 6 — controlled evaluation
 
 Run the frozen primary hypothesis and controls:
-1. Daily trend-only pair without hourly pullback gating.
-2. Full trend-pullback model.
-3. Synchronized-only candidate pairs.
-4. No confirmation-candle control.
-5. 24h, 48h and 96h forced-hold exit comparisons.
+1. Published-methodology reference benchmark: nine equal-weighted long-only Donchian sleeves, 25% annualized volatility target, 2x cap, no hourly pullback and no short leg.
+2. Daily trend-only pair without hourly pullback gating, using this repository's 5-of-9 directional-vote adaptation.
+3. Full trend-pullback model.
+4. Synchronized-only candidate pairs.
+5. No confirmation-candle control.
+6. 24h, 48h and 96h forced-hold exit comparisons.
 
 Report:
 - net total return, CAGR with 365-day crypto annualisation, Sharpe, Sortino, max drawdown and recovery time;
