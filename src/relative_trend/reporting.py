@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import csv
 import html
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +15,7 @@ REPORT_DIR = Path("reports")
 def _utc(ts_ms: int | None) -> str:
     if ts_ms is None:
         return ""
-    return datetime.fromtimestamp(ts_ms / 1000, tz=timezone.utc).isoformat()
+    return datetime.fromtimestamp(ts_ms / 1000, tz=UTC).isoformat()
 
 
 def _write_csv(path: Path, rows: list[dict[str, Any]], fields: list[str]) -> None:
@@ -277,7 +277,8 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         "",
         "## Portfolio paths",
         "",
-        "| Path | Initial capital | Cash | Latest valid equity | Valid marks | Max observed drawdown | Open legs |",
+        "| Path | Initial capital | Cash | Latest valid equity | Valid marks | "
+        "Max observed drawdown | Open legs |",
         "|---|---:|---:|---:|---:|---:|---:|",
     ]
     for path in PATHS:
