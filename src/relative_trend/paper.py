@@ -9,13 +9,14 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
-from collections.abc import Iterator, Mapping, Sequence
 from typing import Any
 
 from .execution import funding_cashflow_usdt
+from .models import Candle
 
 PATHS = ("equal_exposure", "inverse_volatility")
 INITIAL_EQUITY = Decimal("100")
@@ -443,7 +444,8 @@ class PaperDatabase:
 
     def ready_symbols(self) -> list[str]:
         rows = self.connection.execute(
-            "SELECT symbol FROM instruments WHERE eligible=1 AND readiness='SIGNAL_READY' ORDER BY symbol"
+            "SELECT symbol FROM instruments "
+            "WHERE eligible=1 AND readiness='SIGNAL_READY' ORDER BY symbol"
         ).fetchall()
         return [str(row["symbol"]) for row in rows]
 
