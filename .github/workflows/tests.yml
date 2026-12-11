@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tests-\${{ github.ref }}
+  group: tests-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -20,14 +20,14 @@ jobs:
     steps:
       - name: Download source snapshot from GitHub archive API
         env:
-          GH_TOKEN: \${{ github.token }}
-          REPOSITORY: \${{ github.repository }}
-          COMMIT_SHA: \${{ github.sha }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
         run: |
           curl --fail --silent --show-error --location --retry 3 \
             -H "Accept: application/vnd.github+json" \
-            -H "Authorization: Bearer \${GH_TOKEN}" \
-            "https://api.github.com/repos/\${REPOSITORY}/tarball/\${COMMIT_SHA}" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${REPOSITORY}/tarball/${COMMIT_SHA}" \
             -o /tmp/source.tar.gz
           tar -xzf /tmp/source.tar.gz --strip-components=1
       - name: Set up Python
