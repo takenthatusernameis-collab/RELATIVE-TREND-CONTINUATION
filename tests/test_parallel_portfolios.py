@@ -107,3 +107,58 @@ def test_parallel_open_requires_exactly_both_named_paths(tmp_path):
             )
     finally:
         db.close()
+
+
+
+def test_rebalance_event_preserves_execution_book_audit(tmp_path):
+    db = PaperDatabase(tmp_path / "paper.sqlite3")
+    try:
+        db.initialize_portfolios(1_800_000_000_000)
+        db.open_pairs_atomically(
+            pair_id="rebalance-audit",
+            event_ts=1_800_000_000_100,
+            paths={
+                "equal_exposure": portfolio_payload("0.5", "1.0"),
+                "inverse_volatility": portfolio_payload("0.4", "1.2"),
+            },
+        )
+        db.rebalance_pair(
+            path="equal_exposure",
+            event_ts=1_800_000_300_000,
+            reference_id="equal_exposure:daily-test",
+            adjustments={
+                "AAAUSDT": {
+                    "new_quantity": "0.6",
+                    "fill_price": "101",
+                    "fee": "0.02",
+                    "execution": {
+                        "book_timestamp_ms": 1_800_000_299_900,
+                        "book_received_timestamp_ms": 1_800_000_299_950,
+                        "slippage_bps_vs_snapshot_mid": "1.5",
+                    },
+                },
+                "BBBUSDT": {
+                    "new_quantity": "0.9",
+                    "fill_price": "49",
+                    "fee": "0.02",
+                    "execution": {
+                        "book_timestamp_ms": 1_800_000_299_910,
+                        "book_received_timestamp_ms": 1_800_000_299_960,
+                        "slippage_bps_vs_snapshot_mid": "2.5",
+                    },
+                },
+            },
+        )
+
+        events = [
+            row for row in db.event_rows()
+            if row["event_type"] == "POSITION_REBALANCED"
+        ]
+        assert len(events) == 2
+        for event in events:
+            execution = json.loads(event["details_json"])["execution"]
+            assert execution["book_timestamp_ms"] > 0
+            assert execution["book_received_timestamp_ms"] > execution["book_timestamp_ms"]
+            assert execution["slippage_bps_vs_snapshot_mid"] in {"1.5", "2.5"}
+    finally:
+        db.close()
