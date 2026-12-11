@@ -159,7 +159,7 @@ def hourly_return_zscore(
             hourly_candles[index].close
             / hourly_candles[index - 1].close
         )
-        for index in range(baseline_start + 1, baseline_end + 1)
+        for index in range(baseline_start + 1, baseline_end)
     ]
     latest = log(
         hourly_candles[-1].close / hourly_candles[-2].close
