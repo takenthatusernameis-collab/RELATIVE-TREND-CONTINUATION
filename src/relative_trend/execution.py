@@ -119,7 +119,7 @@ def validate_pair_books(
     _validate_book(short_book)
     if long_book.quantity_unit != "base_coin" or short_book.quantity_unit != "base_coin":
         raise ValueError(
-            "Bitget USDT-FUTURES depth quantity is not mapped to base coin"
+            "Bitget USDT-FUTURES depth quantity unit is not mapped to base coin"
         )
     if long_book.symbol == short_book.symbol:
         raise ValueError("long and short instruments must differ")
