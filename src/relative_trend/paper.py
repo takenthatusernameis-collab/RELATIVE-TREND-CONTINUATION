@@ -15,7 +15,6 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
 from .execution import funding_cashflow_usdt
-from .models import Candle
 
 PATHS = ("equal_exposure", "inverse_volatility")
 INITIAL_EQUITY = Decimal("100")
