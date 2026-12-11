@@ -1,6 +1,10 @@
 name: "Bitget Public API Preflight — Read Only"
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/activations/run-bitget-preflight-once"
   workflow_dispatch:
 
 permissions:
