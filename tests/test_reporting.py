@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import csv
+
 from relative_trend.paper import PaperDatabase
 from relative_trend.reporting import export_reports
 
@@ -14,6 +16,79 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
     db = PaperDatabase(tmp_path / "paper.sqlite3")
     try:
         db.initialize_portfolios(NOW)
+        db.open_pairs_atomically(
+            pair_id="reporting-pair",
+            event_ts=NOW + 1_000,
+            paths={
+                "equal_exposure": {
+                    "legs": [
+                        {"symbol": "AAAUSDT", "side": "long", "quantity": "0.5",
+                         "price": "100", "fee": "0.03"},
+                        {"symbol": "BBBUSDT", "side": "short", "quantity": "1",
+                         "price": "50", "fee": "0.03"},
+                    ],
+                    "details": {
+                        "execution": {
+                            "AAAUSDT": {
+                                "book_timestamp_ms": NOW + 900,
+                                "book_received_timestamp_ms": NOW + 950,
+                                "slippage_bps_vs_snapshot_mid": "1.25",
+                            },
+                            "BBBUSDT": {
+                                "book_timestamp_ms": NOW + 910,
+                                "book_received_timestamp_ms": NOW + 960,
+                                "slippage_bps_vs_snapshot_mid": "2.5",
+                            },
+                        }
+                    },
+                },
+                "inverse_volatility": {
+                    "legs": [
+                        {"symbol": "AAAUSDT", "side": "long", "quantity": "0.4",
+                         "price": "100", "fee": "0.02"},
+                        {"symbol": "BBBUSDT", "side": "short", "quantity": "1.2",
+                         "price": "50", "fee": "0.02"},
+                    ],
+                    "details": {
+                        "execution": {
+                            "AAAUSDT": {
+                                "book_timestamp_ms": NOW + 900,
+                                "book_received_timestamp_ms": NOW + 950,
+                                "slippage_bps_vs_snapshot_mid": "1.25",
+                            },
+                            "BBBUSDT": {
+                                "book_timestamp_ms": NOW + 910,
+                                "book_received_timestamp_ms": NOW + 960,
+                                "slippage_bps_vs_snapshot_mid": "2.5",
+                            },
+                        }
+                    },
+                },
+            },
+        )
+        exit_audit = {
+            "AAAUSDT": {
+                "book_timestamp_ms": NOW + 1_900,
+                "book_received_timestamp_ms": NOW + 1_950,
+                "slippage_bps_vs_snapshot_mid": "1.75",
+            },
+            "BBBUSDT": {
+                "book_timestamp_ms": NOW + 1_910,
+                "book_received_timestamp_ms": NOW + 1_960,
+                "slippage_bps_vs_snapshot_mid": "2.75",
+            },
+        }
+        for path in ("equal_exposure", "inverse_volatility"):
+            db.complete_pair_exit(
+                path=path,
+                event_ts=NOW + 2_000,
+                exit_prices={"AAAUSDT": "101", "BBBUSDT": "49"},
+                exit_fees={"AAAUSDT": "0.03", "BBBUSDT": "0.03"},
+                execution_details=exit_audit,
+                reason="test_close",
+                reference_id=f"{path}:test_close",
+            )
+
         db.append_shared_event(
             event_ts=NOW,
             event_type="ORDERBOOK_HEALTH_CHECK",
@@ -53,5 +128,22 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
         assert (report_dir / "candidate_queue.csv").exists()
         assert paths["universe"].endswith("market_universe.csv")
         assert paths["candidates"].endswith("candidate_queue.csv")
+        assert "Entry slip (bps)" in status
+        assert "Exit slip (bps)" in status
+        with (report_dir / "trade_history.csv").open(
+            newline="", encoding="utf-8"
+        ) as handle:
+            trades = list(csv.DictReader(handle))
+        assert len(trades) == 4
+        for trade in trades:
+            assert trade["entry_book_timestamp_ms"] == str(NOW + 900)
+            assert trade["exit_book_timestamp_ms"] in {
+                str(NOW + 1_900), str(NOW + 1_910)
+            }
+            assert trade["entry_book_received_timestamp_ms"] == str(
+                NOW + (950 if trade["symbol"] == "AAAUSDT" else 960)
+            )
+            assert trade["entry_slippage_bps"] in {"1.25", "2.5"}
+            assert trade["exit_slippage_bps"] in {"1.75", "2.75"}
     finally:
         db.close()
