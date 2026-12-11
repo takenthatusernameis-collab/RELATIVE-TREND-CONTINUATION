@@ -555,6 +555,52 @@ class PaperDatabase:
         sql += " ORDER BY path,symbol"
         return [dict(row) for row in self.connection.execute(sql, params).fetchall()]
 
+    def position_quantity_at(
+        self, *, position_id: str, timestamp_ms: int
+    ) -> Decimal | None:
+        """Reconstruct the base quantity held immediately before a settlement."""
+        position = self.connection.execute(
+            "SELECT * FROM positions WHERE position_id=?",
+            (position_id,),
+        ).fetchone()
+        if position is None:
+            return None
+        entry_ts = int(position["entry_ts"])
+        exit_ts = position["exit_ts"]
+        if timestamp_ms <= entry_ts:
+            return None
+        if exit_ts is not None and timestamp_ms > int(exit_ts):
+            return None
+
+        opening = self.connection.execute(
+            """SELECT quantity FROM events
+               WHERE path=? AND event_type='PAIR_OPENED'
+                 AND reference_id=? AND symbol=?
+               ORDER BY event_ts,event_id LIMIT 1""",
+            (position["path"], position["pair_id"], position["symbol"]),
+        ).fetchone()
+        if opening is None:
+            return None
+        quantity = _decimal(opening["quantity"])
+
+        rebalances = self.connection.execute(
+            """SELECT event_ts,details_json FROM events
+               WHERE path=? AND event_type='POSITION_REBALANCED'
+                 AND symbol=? AND event_ts<?
+               ORDER BY event_ts,event_id""",
+            (position["path"], position["symbol"], timestamp_ms),
+        ).fetchall()
+        for event in rebalances:
+            details = json.loads(event["details_json"])
+            if str(details.get("pair_id", "")) != str(position["pair_id"]):
+                continue
+            if "new_quantity" not in details:
+                return None
+            quantity = _decimal(details["new_quantity"])
+            if quantity <= 0:
+                return None
+        return quantity if quantity > 0 else None
+
     def open_pair(
         self, *, path: str, pair_id: str, event_ts: int,
         legs: Sequence[Mapping[str, Any]], details: Mapping[str, Any] | None = None,
@@ -932,16 +978,22 @@ class PaperDatabase:
         self, *, path: str, position_id: str, event_ts: int,
         rate: Any, mark_price: Any, mark_timestamp_ms: int,
     ) -> Decimal:
-        """Apply one observed settlement once; caller supplies settlement-time mark."""
+        """Apply one observed settlement once, including a delayed closed-trade mark."""
         row = self.connection.execute(
-            """SELECT * FROM positions WHERE position_id=? AND path=? AND is_open=1""",
+            "SELECT * FROM positions WHERE position_id=? AND path=?",
             (position_id, path),
         ).fetchone()
         if row is None:
             return Decimal(0)
+        if mark_timestamp_ms != event_ts:
+            raise ValueError("funding mark timestamp must equal the settlement timestamp")
+        qty = self.position_quantity_at(
+            position_id=position_id, timestamp_ms=event_ts
+        )
+        if qty is None:
+            return Decimal(0)
         rate_d = _decimal(rate)
         mark = _decimal(mark_price)
-        qty = Decimal(row["quantity"])
         notional = abs(qty * mark)
         amount = funding_cashflow_usdt(
             direction=row["side"], position_notional_usdt=notional,
@@ -979,9 +1031,14 @@ class PaperDatabase:
                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     event_id, event_ts, path, "FUNDING_SETTLED", row["symbol"],
-                    row["side"], row["quantity"], str(mark), str(notional),
+                    row["side"], str(qty), str(mark), str(notional),
                     "0", str(amount), f"{position_id}:{event_ts}",
-                    _json({"rate": str(rate_d), "mark_timestamp_ms": mark_timestamp_ms}),
+                    _json({
+                        "rate": str(rate_d),
+                        "mark_timestamp_ms": mark_timestamp_ms,
+                        "position_quantity_at_settlement": str(qty),
+                        "position_was_closed_when_applied": not bool(row["is_open"]),
+                    }),
                 ),
             )
         return amount
