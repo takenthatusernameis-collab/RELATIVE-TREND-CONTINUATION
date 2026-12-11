@@ -46,7 +46,7 @@ After today's close is known, calculate the midpoint over the N-close window tha
 
     current_midpoint_N(t) = (max(close[t-N+1 : t+1]) + min(close[t-N+1 : t+1])) / 2
 
-A flat model enters long when today's close is greater than or equal to upper_N, or short when today's close is less than or equal to lower_N. This is equivalent to the paper's close-based rolling channel where today's close participates in the upper/lower channel calculation.
+A flat model enters long when today's close is greater than or equal to upper_N, or short when today's close is less than or equal to lower_N, provided the current N-close window has a nonzero price range. A completely flat window creates no directional signal. This is equivalent to the paper's close-based rolling channel where today's close participates in the upper/lower channel calculation, with an explicit degenerate-channel safeguard for an unrestricted perpetual universe.
 
 The trailing stop tested on day t is the stop already known before that close. The order of operations is causal:
 1. Test today's close against yesterday's stop. Exit a long if close <= stop; exit a short if close >= stop.
@@ -274,6 +274,8 @@ Keep independent controls with the same universe, timestamps, costs and accounti
 5. Fixed holding horizons (24h, 48h, 96h) as exit comparisons against the primary structural exit.
 
 Do not tune the primary strategy on the final chronological holdout. Report in-sample, validation and untouched out-of-sample results separately. Funding-rate history is limited by Bitget to the most recent 90 days; longer historical backtests must explicitly mark older realized funding as unavailable. Historical candles do not recreate historical executable order books; do not claim historical market-order fills or slippage are reconstructed from OHLCV.
+
+Add a separate published-methodology reference benchmark: nine long-only Donchian submodels combined with equal-weighted sleeve contributions, each volatility-targeted to 25% annualized with a 2x cap, without the hourly pullback overlay or short leg. It is an adaptation to Bitget perpetual data and costs, not a direct replication of the published spot study. Keep the primary five-of-nine paired strategy results separate from this benchmark.
 
 ## 12. Frozen parameter table
 
