@@ -70,6 +70,14 @@ class PaperDatabase:
             hourly_count INTEGER NOT NULL DEFAULT 0,
             last_error TEXT
         );
+        CREATE TABLE IF NOT EXISTS catalogue_inventory (
+            product_type TEXT NOT NULL, symbol TEXT NOT NULL,
+            symbol_type TEXT NOT NULL, symbol_status TEXT NOT NULL,
+            quote_coin TEXT NOT NULL, eligible_for_strategy INTEGER NOT NULL,
+            exclusion_reasons TEXT NOT NULL, raw_json TEXT NOT NULL,
+            first_seen_ts INTEGER NOT NULL, last_seen_ts INTEGER NOT NULL,
+            PRIMARY KEY(product_type,symbol)
+        );
         CREATE TABLE IF NOT EXISTS candles (
             symbol TEXT NOT NULL, interval TEXT NOT NULL, timestamp_ms INTEGER NOT NULL,
             open REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, close REAL NOT NULL,
@@ -259,6 +267,64 @@ class PaperDatabase:
                 _json(raw), now_ts, now_ts,
             ),
         )
+
+
+    def record_catalogue_row(
+        self, *, product_type: str, symbol: str, raw: Mapping[str, Any],
+        eligible: bool, exclusion_reasons: Sequence[str], now_ts: int,
+    ) -> None:
+        """Preserve each native exchange catalogue record by product type + symbol."""
+        if not product_type or not symbol or now_ts <= 0:
+            raise ValueError("catalogue product type, symbol and timestamp are required")
+        self.connection.execute(
+            """INSERT INTO catalogue_inventory(
+               product_type,symbol,symbol_type,symbol_status,quote_coin,
+               eligible_for_strategy,exclusion_reasons,raw_json,first_seen_ts,last_seen_ts
+               ) VALUES(?,?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(product_type,symbol) DO UPDATE SET
+                 symbol_type=excluded.symbol_type,symbol_status=excluded.symbol_status,
+                 quote_coin=excluded.quote_coin,
+                 eligible_for_strategy=excluded.eligible_for_strategy,
+                 exclusion_reasons=excluded.exclusion_reasons,
+                 raw_json=excluded.raw_json,last_seen_ts=excluded.last_seen_ts""",
+            (
+                product_type, symbol, str(raw.get("symbolType", "")),
+                str(raw.get("symbolStatus", "")), str(raw.get("quoteCoin", "")),
+                int(eligible), _json(list(exclusion_reasons)), _json(raw),
+                now_ts, now_ts,
+            ),
+        )
+
+    def mark_missing_catalogue_instruments(
+        self, *, product_type: str, active_symbols: Sequence[str], now_ts: int
+    ) -> list[str]:
+        """Retain missing contracts and make any held market non-entry-eligible."""
+        current = set(active_symbols)
+        previous = [
+            str(row["symbol"]) for row in self.connection.execute(
+                "SELECT symbol FROM instruments WHERE product_type=? AND eligible=1",
+                (product_type,),
+            ).fetchall()
+        ]
+        missing = sorted(set(previous) - current)
+        for symbol in missing:
+            self.connection.execute(
+                """UPDATE instruments SET eligible=0,readiness='EXCLUDED_WITH_REASON',
+                   exclusion_reasons=?,last_error=? WHERE symbol=?""",
+                (
+                    _json(["not_present_in_latest_contract_catalogue"]),
+                    f"not present in catalogue refresh at {now_ts}",
+                    symbol,
+                ),
+            )
+            self.append_event(
+                event_ts=now_ts, path="shared", event_type="CONTRACT_MISSING_FROM_CATALOGUE",
+                reference_id=f"{product_type}:{symbol}:{now_ts // 300_000}",
+                symbol=symbol,
+                details={"product_type": product_type, "no_new_entries": True},
+            )
+        self.connection.commit()
+        return missing
 
     def record_snapshot(
         self, *, symbol: str, bucket_ts: int, snapshot_ts: int,
