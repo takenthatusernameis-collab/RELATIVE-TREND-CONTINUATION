@@ -37,17 +37,32 @@ The reference is the nine-horizon closing-price Donchian ensemble described by Z
 
     5, 10, 20, 30, 60, 90, 150, 250, 360 completed UTC daily candles.
 
-The source method uses closing-price extremes, not intraday high/low extremes. For horizon N and completed daily candle t, calculate from the N completed closes strictly before t:
+The source method uses closing-price extremes, not intraday high/low extremes. For horizon N and completed daily candle t, calculate the breakout boundary from the N completed closes strictly before t:
 
     upper_N(t) = max(close[t-N : t])
     lower_N(t) = min(close[t-N : t])
-    midpoint_N(t) = (upper_N(t) + lower_N(t)) / 2
 
-A flat model enters long when today's completed close is strictly greater than upper_N. While long, its trailing stop is ratcheted upward:
+After today's close is known, calculate the midpoint over the N-close window that includes today's close:
 
-    stop_N(t) = max(stop_N(t-1), midpoint_N(t))
+    current_midpoint_N(t) = (max(close[t-N+1 : t+1]) + min(close[t-N+1 : t+1])) / 2
 
-The model exits long when today's close is strictly below the updated stop. A neutral model enters only on a fresh breakout; it does not remain long merely because price stays above the old breakout level.
+A flat model enters long when today's close is greater than or equal to upper_N, or short when today's close is less than or equal to lower_N. This is equivalent to the paper's close-based rolling channel where today's close participates in the upper/lower channel calculation.
+
+The trailing stop tested on day t is the stop already known before that close. The order of operations is causal:
+1. Test today's close against yesterday's stop. Exit a long if close <= stop; exit a short if close >= stop.
+2. If the position survives, ratchet its stop using current_midpoint_N(t) for the next daily close only.
+
+Long update:
+
+    stop_N(t+1) = max(stop_N(t), current_midpoint_N(t))
+
+Short-side symmetric adaptation:
+
+    stop_N(t+1) = min(stop_N(t), current_midpoint_N(t))
+
+On initial entry, initialize the stop from current_midpoint_N(t). The stop must never be updated with today's close and then tested against that same close.
+
+A neutral model enters only on a fresh breakout; it does not remain long/short merely because price stays beyond the old breakout level.
 
 ### 3.2 Symmetric short-side adaptation
 
@@ -63,9 +78,13 @@ All nine model states are evaluated independently. Every daily candle is process
 
 ### 3.3 Ensemble eligibility
 
+The published paper combines nine long-only submodels by averaging their sub-portfolio weights and applies 90-day volatility targeting (25% annual target, capped at 2x). It does not prescribe a five-of-nine majority-vote threshold. This repository deliberately tests a different use of the same nine submodel states as a directional filter:
+
 - Long trend: at least 5 of the 9 model states are long.
 - Short trend: at least 5 of the 9 model states are short.
 - Otherwise: neither side is eligible.
+
+The 5-of-9 threshold, symmetric short states, fixed dollar-neutral leg targets and pair construction are repository-specific research adaptations. They must not be described as the paper's original portfolio construction. The volatility-targeted nine-sleeve source-method adaptation belongs in a separate benchmark/control.
 
 Each model is long, short or neutral. Insufficient-history models are neutral and are reported as not warmed up; the denominator remains nine. Do not lower the 5-of-9 threshold because fewer models have data.
 
