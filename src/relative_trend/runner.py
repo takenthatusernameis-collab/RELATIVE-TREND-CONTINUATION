@@ -224,6 +224,7 @@ def run_cycle() -> dict[str, Any]:
 
         stats["daily_exit_checks"] = engine.request_daily_exits(now_ms)
         stats["pending_exit_attempts"] = engine.attempt_pending_exits(now_ms)
+        stats["daily_rebalances"] = engine.rebalance_daily(now_ms)
 
         # A pair may be attempted only when both portfolio paths are flat. If
         # one path is open and the other blocked, the same candidates remain
