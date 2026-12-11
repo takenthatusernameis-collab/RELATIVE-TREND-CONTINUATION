@@ -1,7 +1,7 @@
 # Bitget Relative Trend Continuation — Live Paper Status
 
-- Report timestamp (UTC): 2026-12-11T18:53:22.695000+00:00
-- Workflow run: 48852180861
+- Report timestamp (UTC): 2026-12-11T18:55:29.880000+00:00
+- Workflow run: 48852498906
 - Strategy: v0.1 (frozen)
 - Venue: Bitget public USDT-FUTURES perpetuals
 - Execution mode: public-data-only paper simulation; no real/testnet orders
@@ -11,8 +11,8 @@
 
 | Path | Initial capital | Cash | Latest valid equity | Valid marks | Max observed drawdown | Open legs |
 |---|---:|---:|---:|---:|---:|---:|
-| Equal Exposure | 100.00 | 100.00 | 100.00 | 9 | 0.00% | 0 |
-| Inverse Volatility | 100.00 | 100.00 | 100.00 | 9 | 0.00% | 0 |
+| Equal Exposure | 100.00 | 100.00 | 100.00 | 10 | 0.00% | 0 |
+| Inverse Volatility | 100.00 | 100.00 | 100.00 | 10 | 0.00% | 0 |
 
 ## Current positions and exit state
 
@@ -36,15 +36,15 @@ Closed trades, exit-event history, equity observations and both charts are inten
 
 - Instrument records: 926
 - Eligible USDT perpetuals inventoried: 926
-- Readiness counts: {'HISTORY_PARTIAL': 122, 'HISTORY_PENDING': 746, 'SIGNAL_READY': 58}
-- History-page checkpoints: {'PARTIAL': 202, 'SUCCESS': 2958}
+- Readiness counts: {'HISTORY_PARTIAL': 137, 'HISTORY_PENDING': 726, 'SIGNAL_READY': 63}
+- History-page checkpoints: {'PARTIAL': 223, 'SUCCESS': 3269}
 - Pullback candidates: {'PENDING': 6}
 
 A symbol is eligible for a signal only after complete daily/hourly history, current trend-majority confirmation and valid contract metadata. Candidate entries and exits also require fresh, ordered, non-crossed executable books and full depth for both legs. Missing data is never substituted.
 
 ## Recent order-book health
 
-- Latest sample check: 2026-12-11T18:53:22.695000+00:00
+- Latest sample check: 2026-12-11T18:55:29.880000+00:00
 - Eligible-universe coverage: 926
 - Sampling: low_median_high_24h_usdt_turnover
 - All sampled books valid: True
@@ -52,9 +52,9 @@ A symbol is eligible for a signal only after complete daily/hourly history, curr
 
 | Symbol | Age at local receipt | Levels (bid / ask) | Result |
 |---|---:|---:|---|
-| SANTOSUSDT | 0.10s | 29 / 34 | CONDITIONAL_VALID |
-| SATLUSDT | 0.08s | 46 / 36 | CONDITIONAL_VALID |
-| BTCUSDT | 0.09s | 1000 / 1000 | CONDITIONAL_VALID |
+| SANTOSUSDT | 0.09s | 29 / 35 | CONDITIONAL_VALID |
+| CHZUSDT | 0.08s | 71 / 144 | CONDITIONAL_VALID |
+| BTCUSDT | 0.08s | 1000 / 1000 | CONDITIONAL_VALID |
 
 ## Execution blockers
 
@@ -73,8 +73,8 @@ A symbol is eligible for a signal only after complete daily/hourly history, curr
 
 ## Audit
 
-- Event records: 34
+- Event records: 37
 - Persisted positions: 0
-- Equity rows (both paths): 18
+- Equity rows (both paths): 20
 - No fixed take-profit, maximum holding period or synthetic price fills are used.
 - If either leg loses its five-of-nine daily trend majority, an explicit paired exit event is recorded. Both legs remain open until both executable exit fills are valid; a blocked exit is visible and retried on later five-minute cycles.
