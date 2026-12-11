@@ -4,7 +4,7 @@ This plan is the execution contract for the Bitget Relative Trend Continuation r
 
 ## Stage 0 — strategy and repository boundary
 
-**Completed in this initial repository commit**
+**Completed**
 - Dedicated Bitget repository: RELATIVE-TREND-CONTINUATION.
 - Frozen v0.1 strategy hypothesis and all parameters.
 - Separation between published long-only spot reference and new short/pullback/paired-perpetual adaptations.
@@ -118,6 +118,6 @@ Report:
 
 Acceptance: no profitability claim from an empty or tiny sample. No parameters are tuned on the final holdout. Incomplete historical funding and historical depth limitations are displayed next to results.
 
-## Next implementation task
+## Current next implementation task
 
-Complete Stage 1 pure strategy core and its tests first. Then implement the Bitget adapter and manual preflight. Do not activate a scheduled paper portfolio until Stages 1–4 have passed their acceptance criteria. This order is intentional: it avoids creating a durable ledger from an unverified exchange schema or an untested signal state machine.
+Stage 1 code and tests pass. The initial Stage 2 API preflight confirms all three catalogue/ticker/depth/candle/funding response schemas for its sampled instruments, but it does not resolve the Bitget merge-depth quantity unit; pair fills must remain disabled. Proceed with Stage 3: paginated history ingestion and per-symbol source manifests for the full 926-contract USDT perpetual universe, with no arbitrary top-N cap and no false warm-up status. In parallel, resolve the depth quantity convention with a documented, reviewed adapter fixture. Only after full data readiness and verified execution units should the project implement the durable paper ledger and portfolio engine. Do not activate a scheduled paper portfolio until Stages 1–4 have passed their acceptance criteria.
