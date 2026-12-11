@@ -815,7 +815,6 @@ class PaperEngine:
                     break
                 cursor = next_number
 
-            scan_complete = reached_watermark or pagination_exhausted
             if reached_watermark:
                 self.db.set_meta(watermark_key, now_ms)
             elif pagination_exhausted:
