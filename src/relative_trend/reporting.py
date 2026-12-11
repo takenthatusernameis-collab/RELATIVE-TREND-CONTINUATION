@@ -172,7 +172,6 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
     )
 
     coverage_gaps_by_symbol: dict[str, list[tuple[int, int]]] = {}
-    incomplete_scans_by_symbol: dict[str, list[dict[str, Any]]] = {}
     for event in events:
         event_type = str(event["event_type"])
         symbol = str(event["symbol"] or "")
@@ -201,9 +200,6 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
                 coverage_gaps_by_symbol.setdefault(symbol, []).append(
                     (gap_start, gap_end)
                 )
-        elif event_type == "FUNDING_HISTORY_SCAN_INCOMPLETE":
-            incomplete_scans_by_symbol.setdefault(symbol, []).append(details)
-
     positions = [
         dict(row)
         for row in db.connection.execute(
@@ -243,15 +239,6 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         for gap_start, gap_end in coverage_gaps_by_symbol.get(symbol, []):
             if trade_end_ts > gap_start and entry_ts < gap_end:
                 reasons.append("historical_funding_outside_exchange_coverage")
-                break
-
-        for scan_details in incomplete_scans_by_symbol.get(symbol, []):
-            try:
-                scan_watermark = int(scan_details.get("prior_watermark_ms", 0))
-            except (TypeError, ValueError):
-                scan_watermark = 0
-            if scan_watermark < trade_end_ts:
-                reasons.append("funding_history_scan_incomplete")
                 break
 
         unapplied_settlements = 0
@@ -467,7 +454,24 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         lines.append("")
 
     closed_trades = [row for row in trade_rows if row["gross_realized_pnl"] is not None]
+    complete_closed_funding = sum(
+        1 for row in closed_trades
+        if row["funding_valuation_status"] == "COMPLETE"
+    )
+    incomplete_closed_funding = len(closed_trades) - complete_closed_funding
+    outstanding_funding_marks = sum(
+        int(row["unapplied_funding_settlements"]) for row in trade_rows
+    )
     lines += [
+        "## Funding reconciliation",
+        "",
+        f"- Closed position rows with complete funding valuation: {complete_closed_funding}",
+        f"- Closed position rows with incomplete funding valuation: {incomplete_closed_funding}",
+        f"- Observed settlements still awaiting exact marks: {outstanding_funding_marks}",
+        "- Net realized P&L is shown only when the funding scan is complete through exit, "
+        "all observed settlements have exact marks applied, and no known historical "
+        "coverage gap overlaps the holding period.",
+        "",
         "## Closed trade history",
         "",
     ]
