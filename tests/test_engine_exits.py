@@ -40,15 +40,27 @@ def _open_pair(db: PaperDatabase) -> None:
         paths={
             "equal_exposure": {
                 "legs": [
-                    {"symbol": "AAAUSDT", "side": "long", "quantity": "1", "price": "100", "fee": "0.10"},
-                    {"symbol": "BBBUSDT", "side": "short", "quantity": "2", "price": "50", "fee": "0.10"},
+                    {
+                        "symbol": "AAAUSDT", "side": "long", "quantity": "1",
+                        "price": "100", "fee": "0.10",
+                    },
+                    {
+                        "symbol": "BBBUSDT", "side": "short", "quantity": "2",
+                        "price": "50", "fee": "0.10",
+                    },
                 ],
                 "details": {"sizing": "equal_dollar"},
             },
             "inverse_volatility": {
                 "legs": [
-                    {"symbol": "AAAUSDT", "side": "long", "quantity": "0.5", "price": "100", "fee": "0.05"},
-                    {"symbol": "BBBUSDT", "side": "short", "quantity": "1", "price": "50", "fee": "0.05"},
+                    {
+                        "symbol": "AAAUSDT", "side": "long", "quantity": "0.5",
+                        "price": "100", "fee": "0.05",
+                    },
+                    {
+                        "symbol": "BBBUSDT", "side": "short", "quantity": "1",
+                        "price": "50", "fee": "0.05",
+                    },
                 ],
                 "details": {"sizing": "inverse_volatility"},
             },
