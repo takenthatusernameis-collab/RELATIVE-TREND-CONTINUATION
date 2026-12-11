@@ -16,7 +16,7 @@
 - [x] Python 3.12 package builds and installs in GitHub Actions.
 - [x] Ruff lint passes.
 - [x] 34 deterministic tests pass.
-- [x] Tests run: https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48823463329
+- [x] Tests run: https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48824512489
 
 ### Bitget public API preflight
 
