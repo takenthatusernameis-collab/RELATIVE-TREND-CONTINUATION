@@ -10,7 +10,7 @@ The current integration is intended to use Bitget's documented public market end
 |---|---|---|
 | Contract catalogue and specs | GET /api/v2/mix/market/contracts | productType; request USDT-FUTURES, COIN-FUTURES and USDC-FUTURES separately |
 | All tickers | GET /api/v2/mix/market/tickers | productType; one bulk response for the full selected category |
-| Executable order book | GET /api/v2/mix/market/merge-depth | symbol, productType, limit=max; response includes bids, asks and matching-engine ts |
+| Executable order book | GET /api/v3/market/orderbook | category=USDT-FUTURES, symbol, limit up to 1000; response fields a (asks), b (bids), ts |
 | Historical OHLCV | GET /api/v2/mix/market/history-candles | symbol, productType, granularity, startTime, endTime, limit up to 200 |
 | Current funding rate | GET /api/v3/market/current-fund-rate | category and/or symbol; returns fundingRate, fundingRateInterval and nextUpdate |
 | Historical settled funding | GET /api/v3/market/history-fund-rate | category and symbol; only latest 90 days, cursor pagination up to 100 records/page |
@@ -60,17 +60,24 @@ Historical price data may extend farther back than historical funding. Results o
 
 ## Depth and execution
 
-The merge-depth endpoint returns price/quantity levels, a matching-engine timestamp and requested/actual precision information. Ask levels are walked for a simulated buy; bid levels are walked for a simulated sell.
+The current adapter uses Bitget V3 `/api/v3/market/orderbook` with `category=USDT-FUTURES`, `symbol` and `limit=1000`. The response has ask array `a`, bid array `b`, and exchange timestamp `ts`; each level is `[price, quantity]`. Ask levels are walked for a simulated buy; bid levels are walked for a simulated sell.
 
-Before accepting the size unit, the preflight must compare depth quantity conventions against the relevant product metadata and validate the exchange's base-quantity minimum, size multiplier and maximum market-order quantity. No hardcoded contract multiplier is permitted.
+### USDT-FUTURES quantity-unit interpretation
 
-Important unit limitation: Bitget's merge-depth response documents levels as [price, quantity] but does not explicitly name the quantity unit in that endpoint's schema. Bitget separately documents futures order quantities, minTradeNum and maxMarketOrderQty in base-coin terms. The user's separate EXCHANGE-CONVERGENCE implementation also parses Bitget merge-depth quantities directly as base-asset quantities and tests that mapping, which is useful corroboration but is not a venue-level specification. Therefore this repository keeps merge-depth units marked unverified by default, and pair execution rejects those books. Do not remove that block until a venue-level unit confirmation or a documented live cross-check has been added and tested.
+The V3 order-book response schema labels the second level field only as `quantity`; it does not explicitly state the unit. This repository maps USDT-FUTURES book sizes to base-coin quantity on a documented cross-endpoint consistency basis:
+
+- Bitget's V3 order-management documentation states USDT/USDC-Futures order `qty` is measured in base coin.
+- Bitget's V3 public-fills documentation states `size` is in base coin for all categories other than COIN-FUTURES.
+- This is consistent with the V3 futures contract metadata that expresses futures minimum/maximum order quantities in base coin and provides quantity increments.
+
+The mapping is therefore a reasoned adapter inference aligned with how the same futures matching engine expresses order and fill quantities, not a literal unit label on the order-book response. The code and preflight output explicitly preserve this distinction. Do not apply this mapping to COIN-FUTURES; that category uses quote-coin trade/order sizes in the relevant API definitions.
+
+The adapter must still enforce the returned contract's base-coin `minTradeNum`, `sizeMultiplier` and `maxMarketOrderQty`, as well as `minTradeUSDT` where supplied. It must not introduce a hardcoded contract multiplier. Every live public sample must be checked for positive, correctly sorted, non-crossed depth. If a future API schema or observed cross-check contradicts the inference, block fills until the mapping is resolved.
 
 The execution adapter should:
-- request limit=max for the deepest available public book;
-- preserve raw levels and source timestamp;
+- request the deepest available public book;
+- preserve the source timestamp;
 - reject stale, crossed, empty, nonpositive or incorrectly ordered books;
-- normalize book sizes and target order quantities to the same verified base-quantity unit;
 - quantize quantity down to sizeMultiplier;
 - enforce minTradeNum, minTradeUSDT and maxMarketOrderQty;
 - walk the book to compute full-fill VWAP and shortfall versus the same snapshot's midpoint;
