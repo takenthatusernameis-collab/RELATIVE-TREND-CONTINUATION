@@ -6,10 +6,12 @@ import os
 import time
 from pathlib import Path
 from typing import Any
+from decimal import Decimal, InvalidOperation
 
 from .bitget import BitgetPublicClient
 from .engine import PaperEngine
 from .history import HistoryCollector
+from .models import BookSnapshot
 from .paper import PATHS, PaperDatabase, stable_id
 from .reporting import export_reports
 from .signal_engine import SignalProcessor
@@ -107,6 +109,115 @@ def _record_tickers(
     return result
 
 
+def _depth_health_check(
+    db: PaperDatabase,
+    client: BitgetPublicClient,
+    tickers: dict[str, dict[str, Any]],
+    eligible_symbols: list[str],
+    now_ms: int,
+) -> dict[str, Any]:
+    """Sample executable-depth schema at low, median and high turnover each cycle."""
+    eligible = set(eligible_symbols)
+    ranked: list[tuple[Decimal, str]] = []
+    for symbol, row in tickers.items():
+        if symbol not in eligible:
+            continue
+        raw_turnover = row.get("usdtVolume", row.get("quoteVolume"))
+        try:
+            turnover = Decimal(str(raw_turnover))
+        except (InvalidOperation, TypeError, ValueError):
+            continue
+        if turnover.is_finite() and turnover >= 0:
+            ranked.append((turnover, symbol))
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    indices = sorted({0, len(ranked) // 2, len(ranked) - 1}) if ranked else []
+    selected = [ranked[index][1] for index in indices]
+    samples: list[dict[str, Any]] = []
+
+    for symbol in selected:
+        try:
+            book: BookSnapshot = client.get_depth(symbol, "USDT-FUTURES")
+            bids = list(book.bids)
+            asks = list(book.asks)
+            bid_prices = [level.price for level in bids]
+            ask_prices = [level.price for level in asks]
+            ordered = (
+                bool(bids and asks)
+                and bid_prices == sorted(bid_prices, reverse=True)
+                and ask_prices == sorted(ask_prices)
+            )
+            positive_levels = all(
+                level.price.is_finite()
+                and level.price > 0
+                and level.base_quantity.is_finite()
+                and level.base_quantity > 0
+                for level in (*bids, *asks)
+            )
+            non_crossed = bool(
+                bids and asks and bids[0].price < asks[0].price
+            )
+            age_ms = now_ms - book.timestamp_ms
+            fresh = 0 <= age_ms <= 10_000
+            samples.append(
+                {
+                    "symbol": symbol,
+                    "timestamp_ms": book.timestamp_ms,
+                    "age_ms": age_ms,
+                    "bid_levels": len(bids),
+                    "ask_levels": len(asks),
+                    "best_bid": str(bids[0].price) if bids else None,
+                    "best_ask": str(asks[0].price) if asks else None,
+                    "quantity_unit": book.quantity_unit,
+                    "quantity_unit_basis": (
+                        "cross_endpoint_inference_for_usdt_futures"
+                        if book.quantity_unit == "base_coin"
+                        else "unresolved"
+                    ),
+                    "ordered": ordered,
+                    "positive_levels": positive_levels,
+                    "non_crossed": non_crossed,
+                    "fresh": fresh,
+                    "result": (
+                        "CONDITIONAL_VALID"
+                        if (
+                            ordered and positive_levels and non_crossed and fresh
+                            and book.quantity_unit == "base_coin"
+                        )
+                        else "BLOCKED"
+                    ),
+                }
+            )
+        except Exception as exc:
+            samples.append(
+                {
+                    "symbol": symbol,
+                    "result": "ERROR",
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
+            )
+
+    result = {
+        "sample_method": "low_median_high_24h_usdt_turnover",
+        "eligible_universe_count": len(eligible_symbols),
+        "sampled_symbols": selected,
+        "quantity_unit_basis": (
+            "V3 order-book quantity mapped to base coin for USDT-FUTURES; "
+            "inferred from official futures order-qty and public-fill-size units"
+        ),
+        "samples": samples,
+        "all_samples_valid": bool(samples) and all(
+            item["result"] == "CONDITIONAL_VALID" for item in samples
+        ),
+    }
+    db.append_shared_event(
+        event_ts=now_ms,
+        event_type="ORDERBOOK_HEALTH_CHECK",
+        reference_id=f"orderbook-health:{now_ms // 300_000}",
+        details=result,
+    )
+    return result
+
+
 def _initialize(db: PaperDatabase, now_ms: int) -> None:
     was_initialized = db.get_meta("paper_account_initialized") == "true"
     db.initialize_portfolios(now_ms)
@@ -157,6 +268,9 @@ def run_cycle() -> dict[str, Any]:
         tickers = _record_tickers(db, client, now_ms)
         stats["catalogue_counts"] = catalogue_counts
         stats["ticker_rows"] = len(tickers)
+        stats["order_book_health"] = _depth_health_check(
+            db, client, tickers, db.eligible_symbols(), now_ms
+        )
 
         collector = HistoryCollector(client, db)
         bootstrap = collector.process_batch(now_ms, batch_size=history_batch)
