@@ -76,8 +76,9 @@ The adapter must still enforce the returned contract's base-coin `minTradeNum`, 
 
 The execution adapter should:
 - request the deepest available public book;
-- preserve the source timestamp;
-- reject stale, crossed, empty, nonpositive or incorrectly ordered books;
+- preserve the Bitget source timestamp and local response-receive timestamp;
+- accept no more than 10 seconds of age and no more than 5 seconds of exchange-clock lead relative to local receipt; reject older or further future-dated books;
+- reject crossed, empty, nonpositive or incorrectly ordered books;
 - quantize quantity down to sizeMultiplier;
 - enforce minTradeNum, minTradeUSDT and maxMarketOrderQty;
 - walk the book to compute full-fill VWAP and shortfall versus the same snapshot's midpoint;
