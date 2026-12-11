@@ -9,7 +9,6 @@ from .paper import PaperDatabase, stable_id
 from .signals import (
     DAILY_INTERVAL_MS,
     HOURLY_INTERVAL_MS,
-    confirm_pullback_event,
     make_pullback_event,
     hourly_return_zscore,
     replay_donchian_ensemble,
@@ -65,6 +64,68 @@ class SignalProcessor:
 
     def __init__(self, database: PaperDatabase) -> None:
         self.db = database
+
+
+    def _confirm_with_historical_trend(
+        self,
+        event: PullbackEvent,
+        hourly: list,
+        daily: list,
+    ) -> Candidate | None:
+        """Use the trend state known at each completed confirmation candle."""
+        event_index = next(
+            (
+                index
+                for index, candle in enumerate(hourly)
+                if candle.timestamp_ms + HOURLY_INTERVAL_MS == event.event_timestamp_ms
+            ),
+            None,
+        )
+        if event_index is None:
+            return None
+        for index in range(event_index + 1, len(hourly)):
+            candle = hourly[index]
+            confirmation_ts = candle.timestamp_ms + HOURLY_INTERVAL_MS
+            if confirmation_ts > event.expiry_timestamp_ms:
+                break
+            previous = hourly[index - 1]
+            price_confirmed = (
+                candle.close > previous.high
+                if event.direction == "long"
+                else candle.close < previous.low
+            )
+            if not price_confirmed:
+                continue
+            daily_at_confirmation = [
+                bar for bar in daily
+                if bar.timestamp_ms + DAILY_INTERVAL_MS <= confirmation_ts
+            ]
+            if len(daily_at_confirmation) < 361:
+                continue
+            try:
+                trend_at_confirmation = replay_donchian_ensemble(
+                    daily_at_confirmation
+                )
+            except ValueError:
+                continue
+            votes = (
+                trend_at_confirmation.long_votes
+                if event.direction == "long"
+                else trend_at_confirmation.short_votes
+            )
+            if votes < 5:
+                continue
+            return Candidate(
+                symbol=event.symbol,
+                direction=event.direction,
+                event_timestamp_ms=event.event_timestamp_ms,
+                confirmation_timestamp_ms=confirmation_ts,
+                expiry_timestamp_ms=event.expiry_timestamp_ms,
+                z_score=event.z_score,
+                trend_votes=votes,
+                quote_turnover_24h_usdt=event.quote_turnover_24h_usdt,
+            )
+        return None
 
     def process_symbol(self, symbol: str, now_ms: int) -> tuple[int, int, int, int]:
         daily = self.db.candles(symbol, "1Dutc")
@@ -168,8 +229,8 @@ class SignalProcessor:
                 )
                 rejections += 1
                 continue
-            confirmed = confirm_pullback_event(
-                event, hourly, current_directional_votes=votes
+            confirmed = self._confirm_with_historical_trend(
+                event, hourly, daily
             )
             if confirmed is not None:
                 self.db.confirm_candidate(
