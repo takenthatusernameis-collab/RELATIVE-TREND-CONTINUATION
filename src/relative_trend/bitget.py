@@ -178,6 +178,7 @@ class BitgetPublicClient:
                 "limit": "1000",
             },
         )
+        received_timestamp_ms = time.time_ns() // 1_000_000
         data = payload.get("data")
         if not isinstance(data, dict):
             raise BitgetAPIError("V3 order-book response data is not an object")
@@ -205,6 +206,7 @@ class BitgetPublicClient:
             bids=bids,
             asks=asks,
             quantity_unit="base_coin",
+            received_timestamp_ms=received_timestamp_ms,
         )
 
     def get_history_candles(
