@@ -740,30 +740,54 @@ class PaperEngine:
 
     def settle_funding(self, now_ms: int) -> dict[str, int]:
         """Sync actual settled rates and apply them only with exact settlement marks."""
-        symbols = sorted({
-            str(position["symbol"])
-            for position in self.db.open_positions()
-        })
-        stats = {"symbols": 0, "records": 0, "applied": 0, "missing_marks": 0, "gaps": 0}
+        all_positions = [
+            dict(row)
+            for row in self.db.connection.execute(
+                "SELECT * FROM positions ORDER BY symbol,path,entry_ts"
+            ).fetchall()
+        ]
+        positions_by_symbol: dict[str, list[dict[str, Any]]] = {}
+        for position in all_positions:
+            positions_by_symbol.setdefault(str(position["symbol"]), []).append(position)
+        symbols = sorted(positions_by_symbol)
+        stats = {
+            "symbols": 0, "records": 0, "applied": 0,
+            "missing_marks": 0, "gaps": 0,
+        }
         for symbol in symbols:
-            positions = [
-                position for position in self.db.open_positions()
-                if str(position["symbol"]) == symbol
-            ]
-            if not positions:
-                continue
+            positions = positions_by_symbol[symbol]
             earliest_entry = min(int(p["entry_ts"]) for p in positions)
             watermark_key = f"funding_scanned_through:{symbol}"
             prior_watermark = int(
                 self.db.get_meta(watermark_key, str(earliest_entry)) or earliest_entry
             )
-            cursor = 1
-            oldest_seen: int | None = None
-            pages = 0
-            reached_watermark = False
-            pagination_exhausted = False
-            pagination_error: str | None = None
-            while cursor <= 100:
+            latest_exit = max(
+                (
+                    int(position["exit_ts"])
+                    for position in positions
+                    if position["exit_ts"] is not None
+                ),
+                default=0,
+            )
+            has_open_position = any(bool(position["is_open"]) for position in positions)
+            recent_closed_position = (
+                latest_exit > 0
+                and 0 <= now_ms - latest_exit <= 90 * 24 * 60 * 60 * 1000
+            )
+            closed_history_not_scanned = latest_exit > prior_watermark
+            scan_history = (
+                has_open_position
+                or recent_closed_position
+                or closed_history_not_scanned
+            )
+            if scan_history:
+                cursor = 1
+                oldest_seen: int | None = None
+                pages = 0
+                reached_watermark = False
+                pagination_exhausted = False
+                pagination_error: str | None = None
+                while cursor <= 100:
                 rows, next_cursor = self.client.get_funding_history(
                     category="USDT-FUTURES", symbol=symbol, cursor=cursor, limit=100,
                 )
@@ -797,43 +821,45 @@ class PaperEngine:
                         funding_ts if oldest_seen is None
                         else min(oldest_seen, funding_ts)
                     )
-                if parsed_page and min(x[0] for x in parsed_page) <= prior_watermark:
-                    reached_watermark = True
-                    break
-                if len(rows) < 100 or not next_cursor:
-                    pagination_exhausted = True
-                    break
-                try:
-                    next_number = int(next_cursor)
-                except (TypeError, ValueError):
-                    pagination_error = f"non_numeric_next_cursor:{next_cursor!r}"
-                    break
-                if next_number <= cursor or next_number > 100:
-                    pagination_error = (
-                        f"invalid_next_cursor:{next_number};current_cursor:{cursor}"
-                    )
-                    break
-                cursor = next_number
+                    if parsed_page and min(x[0] for x in parsed_page) <= prior_watermark:
+                        reached_watermark = True
+                        break
+                    if len(rows) < 100 or not next_cursor:
+                        pagination_exhausted = True
+                        break
+                    try:
+                        next_number = int(next_cursor)
+                    except (TypeError, ValueError):
+                        pagination_error = f"non_numeric_next_cursor:{next_cursor!r}"
+                        break
+                    if next_number <= cursor or next_number > 100:
+                        pagination_error = (
+                            f"invalid_next_cursor:{next_number};current_cursor:{cursor}"
+                        )
+                        break
+                    cursor = next_number
 
-            if reached_watermark:
+                if reached_watermark:
                 self.db.set_meta(watermark_key, now_ms)
             elif pagination_exhausted:
                 # The endpoint has no older pages available. If its oldest
                 # returned settlement is newer than our previous watermark,
                 # retain an explicit coverage-gap event before advancing to
                 # capture future settlements on subsequent cycles.
-                if oldest_seen is not None and oldest_seen > prior_watermark:
+                coverage_window_start = now_ms - 90 * 24 * 60 * 60 * 1000
+                if prior_watermark < coverage_window_start:
                     stats["gaps"] += 1
                     self.db.append_shared_event(
                         event_ts=now_ms,
                         event_type="FUNDING_HISTORY_COVERAGE_GAP",
-                        reference_id=f"{symbol}:{prior_watermark}:{oldest_seen}",
+                        reference_id=f"{symbol}:{prior_watermark}:{coverage_window_start}",
                         symbol=symbol,
                         details={
                             "oldest_available_settlement_ms": oldest_seen,
                             "prior_watermark_ms": prior_watermark,
+                            "exchange_history_window_start_ms": coverage_window_start,
                             "gap_start_exclusive_ms": prior_watermark,
-                            "gap_end_exclusive_ms": oldest_seen,
+                            "gap_end_inclusive_ms": coverage_window_start,
                             "likely_cause": "exchange_historical_funding_window_exhausted",
                             "historical_funding_not_fabricated": True,
                         },
@@ -860,13 +886,21 @@ class PaperEngine:
                         "retry_required": True,
                     },
                 )
-            stats["symbols"] += 1
+                stats["symbols"] += 1
 
+            # Reconcile stored settlements for both open and recently closed
+            # trades. Closed positions remain eligible until their exit has
+            # been fully scanned and for the exchange's 90-day late-arrival
+            # window; unresolved stored marks are retried even after that.
             for position in positions:
                 position_id = str(position["position_id"])
                 entry_ts = int(position["entry_ts"])
+                position_end_ts = (
+                    min(now_ms, int(position["exit_ts"]))
+                    if position["exit_ts"] is not None else now_ms
+                )
                 records = self.db.funding_records(
-                    symbol, start_ts=entry_ts - 1, end_ts=now_ms,
+                    symbol, start_ts=entry_ts, end_ts=position_end_ts,
                 )
                 for record in records:
                     funding_ts = int(record["funding_ts"])
