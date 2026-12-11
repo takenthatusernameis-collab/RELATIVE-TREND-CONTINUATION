@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 
 import pytest
@@ -208,5 +209,182 @@ def test_event_ids_are_stable_across_duplicate_writes(tmp_path):
         )
         assert first == second
         assert len(db.event_rows()) == 1
+    finally:
+        db.close()
+
+
+def test_position_quantity_at_reconstructs_size_before_and_after_rebalances(tmp_path):
+    db = make_db(tmp_path)
+    try:
+        open_test_pair(db)
+        entry_ts = 1_800_000_000_300
+        first_rebalance_ts = entry_ts + 60_000
+        second_rebalance_ts = entry_ts + 120_000
+        db.rebalance_pair(
+            path="equal_exposure",
+            event_ts=first_rebalance_ts,
+            reference_id="rebalance-one",
+            adjustments={
+                "AAAUSDT": {
+                    "new_quantity": "0.5",
+                    "fill_price": "100",
+                    "fee": "0.01",
+                },
+                "BBBUSDT": {
+                    "new_quantity": "1",
+                    "fill_price": "50",
+                    "fee": "0.01",
+                },
+            },
+        )
+        db.rebalance_pair(
+            path="equal_exposure",
+            event_ts=second_rebalance_ts,
+            reference_id="rebalance-two",
+            adjustments={
+                "AAAUSDT": {
+                    "new_quantity": "1.5",
+                    "fill_price": "101",
+                    "fee": "0.01",
+                },
+                "BBBUSDT": {
+                    "new_quantity": "3",
+                    "fill_price": "49",
+                    "fee": "0.01",
+                },
+            },
+        )
+        positions = db.open_positions("equal_exposure")
+        by_side = {position["side"]: position for position in positions}
+
+        assert db.position_quantity_at(
+            position_id=by_side["long"]["position_id"],
+            timestamp_ms=entry_ts + 30_000,
+        ) == Decimal("1")
+        assert db.position_quantity_at(
+            position_id=by_side["long"]["position_id"],
+            timestamp_ms=entry_ts + 90_000,
+        ) == Decimal("0.5")
+        assert db.position_quantity_at(
+            position_id=by_side["long"]["position_id"],
+            timestamp_ms=entry_ts + 150_000,
+        ) == Decimal("1.5")
+        assert db.position_quantity_at(
+            position_id=by_side["short"]["position_id"],
+            timestamp_ms=entry_ts + 90_000,
+        ) == Decimal("1")
+        assert db.position_quantity_at(
+            position_id=by_side["short"]["position_id"],
+            timestamp_ms=entry_ts + 150_000,
+        ) == Decimal("3")
+    finally:
+        db.close()
+
+
+def test_delayed_funding_can_be_applied_after_close_using_settlement_quantity(
+    tmp_path,
+):
+    db = make_db(tmp_path)
+    try:
+        open_test_pair(db)
+        entry_ts = 1_800_000_000_300
+        first_rebalance_ts = entry_ts + 60_000
+        settlement_ts = entry_ts + 90_000
+        second_rebalance_ts = entry_ts + 120_000
+        exit_ts = entry_ts + 180_000
+
+        db.rebalance_pair(
+            path="equal_exposure",
+            event_ts=first_rebalance_ts,
+            reference_id="rebalance-before-settlement",
+            adjustments={
+                "AAAUSDT": {
+                    "new_quantity": "0.5",
+                    "fill_price": "100",
+                    "fee": "0.01",
+                },
+                "BBBUSDT": {
+                    "new_quantity": "1",
+                    "fill_price": "50",
+                    "fee": "0.01",
+                },
+            },
+        )
+        db.rebalance_pair(
+            path="equal_exposure",
+            event_ts=second_rebalance_ts,
+            reference_id="rebalance-after-settlement",
+            adjustments={
+                "AAAUSDT": {
+                    "new_quantity": "1.5",
+                    "fill_price": "101",
+                    "fee": "0.01",
+                },
+                "BBBUSDT": {
+                    "new_quantity": "3",
+                    "fill_price": "49",
+                    "fee": "0.01",
+                },
+            },
+        )
+        db.close_pair(
+            path="equal_exposure",
+            event_ts=exit_ts,
+            exit_prices={"AAAUSDT": "101", "BBBUSDT": "49"},
+            exit_fees={"AAAUSDT": "0.01", "BBBUSDT": "0.01"},
+            reason="test-close",
+            reference_id="test-close",
+        )
+
+        positions = db.connection.execute(
+            "SELECT * FROM positions WHERE path='equal_exposure'"
+        ).fetchall()
+        by_side = {row["side"]: row for row in positions}
+        cash_before_delayed_funding = db.cash("equal_exposure")
+
+        long_amount = db.apply_funding(
+            path="equal_exposure",
+            position_id=by_side["long"]["position_id"],
+            event_ts=settlement_ts,
+            rate="0.01",
+            mark_price="100",
+            mark_timestamp_ms=settlement_ts,
+        )
+        short_amount = db.apply_funding(
+            path="equal_exposure",
+            position_id=by_side["short"]["position_id"],
+            event_ts=settlement_ts,
+            rate="0.01",
+            mark_price="50",
+            mark_timestamp_ms=settlement_ts,
+        )
+
+        assert long_amount == Decimal("-0.50")
+        assert short_amount == Decimal("0.50")
+        assert db.cash("equal_exposure") == cash_before_delayed_funding
+        settled = [
+            event for event in db.event_rows()
+            if event["event_type"] == "FUNDING_SETTLED"
+        ]
+        assert len(settled) == 2
+        quantities = {
+            event["side"]: json.loads(event["details_json"])[
+                "position_quantity_at_settlement"
+            ]
+            for event in settled
+        }
+        assert quantities == {"long": "0.5", "short": "1"}
+        assert all(
+            json.loads(event["details_json"])["position_was_closed_when_applied"]
+            for event in settled
+        )
+        assert db.apply_funding(
+            path="equal_exposure",
+            position_id=by_side["long"]["position_id"],
+            event_ts=exit_ts + 1,
+            rate="0.01",
+            mark_price="100",
+            mark_timestamp_ms=exit_ts + 1,
+        ) == Decimal("0")
     finally:
         db.close()
