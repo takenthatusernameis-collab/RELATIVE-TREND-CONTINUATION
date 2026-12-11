@@ -206,10 +206,29 @@ jobs:
             mkdir -p /tmp/paper-persist
             gzip --stdout "${DB_PATH}" > /tmp/paper-persist/state.sqlite3.gz
             gzip --test /tmp/paper-persist/state.sqlite3.gz
-            push_file "paper-state" \
-              "state/relative_trend.sqlite3.gz" \
-              "/tmp/paper-persist/state.sqlite3.gz" \
-              "Persist live paper simulation SQLite state"
+
+            # The REST Contents API rejects the growing compressed SQLite file.
+            # Persist the binary state through Git instead; keep the small reports
+            # on the Contents API below.
+            AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "${GH_TOKEN}" | base64 --wrap=0)"
+            STATE_REPO="/tmp/paper-state-repo"
+            rm -rf "${STATE_REPO}"
+            git -c http.extraheader="${AUTH_HEADER}" clone --quiet \
+              --depth 1 --single-branch --branch paper-state \
+              "https://github.com/${REPOSITORY}.git" "${STATE_REPO}"
+            install -D -m 0644 /tmp/paper-persist/state.sqlite3.gz \
+              "${STATE_REPO}/state/relative_trend.sqlite3.gz"
+            git -C "${STATE_REPO}" config user.name "github-actions[bot]"
+            git -C "${STATE_REPO}" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git -C "${STATE_REPO}" add state/relative_trend.sqlite3.gz
+            if git -C "${STATE_REPO}" diff --cached --quiet; then
+              echo "Paper-state SQLite snapshot is unchanged."
+            else
+              git -C "${STATE_REPO}" commit -m "Persist live paper simulation SQLite state"
+              git -C "${STATE_REPO}" -c http.extraheader="${AUTH_HEADER}" \
+                push origin HEAD:refs/heads/paper-state
+              echo "Published SQLite state through the Git transport."
+            fi
           else
             echo "No SQLite file was created; skipping state persistence." >&2
             exit 1
