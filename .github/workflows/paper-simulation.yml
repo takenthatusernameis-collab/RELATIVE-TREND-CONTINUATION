@@ -1,0 +1,182 @@
+name: Bitget Relative Trend Continuation Paper Simulation
+
+on:
+  schedule:
+    # First run after the UTC daily candle boundary is 00:02 UTC.
+    - cron: "2-59/5 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bitget-relative-trend-paper-state
+  cancel-in-progress: false
+
+jobs:
+  paper-cycle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PAPER_DB_PATH: state/relative_trend.sqlite3
+      PAPER_HISTORY_BATCH: "20"
+      PAPER_SIGNAL_BATCH: "100"
+    steps:
+      - name: Download exact strategy source snapshot
+        env:
+          REPOSITORY: ${{ github.repository }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 3 \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $@{GH_TOKEN}" \
+            "https://api.github.com/repos/$@{REPOSITORY}/tarball/$@{COMMIT_SHA}" \
+            -o /tmp/source.tar.gz
+          mkdir -p strategy
+          tar -xzf /tmp/source.tar.gz --strip-components=1 -C strategy
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: strategy/pyproject.toml
+
+      - name: Install simulator
+        working-directory: strategy
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Lint
+        working-directory: strategy
+        run: ruff check .
+
+      - name: Test
+        working-directory: strategy
+        run: pytest
+
+      - name: Restore SQLite paper state
+        env:
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p strategy/state
+          STATE_PATH="state/relative_trend.sqlite3.gz.b64"
+          URL="https://api.github.com/repos/$@{REPOSITORY}/contents/$@{STATE_PATH}?ref=paper-state"
+          HTTP_CODE="$(curl --silent --show-error \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer $@{GH_TOKEN}" \
+            -o /tmp/paper-state-response.json \
+            -w "%{http_code}" "$@{URL}")"
+          if [ "$@{HTTP_CODE}" = "200" ]; then
+            jq -r '.content' /tmp/paper-state-response.json \
+              | tr -d '\n' \
+              | base64 --decode \
+              | base64 --decode \
+              | gzip --decompress \
+              > strategy/state/relative_trend.sqlite3
+            echo "Restored persistent SQLite paper state."
+          elif [ "$@{HTTP_CODE}" = "404" ]; then
+            echo "No previous state file; first paper cycle initializes $100 per path."
+          else
+            cat /tmp/paper-state-response.json
+            echo "Unexpected paper-state restore HTTP status: $@{HTTP_CODE}" >&2
+            exit 1
+          fi
+
+      - name: Run one deterministic paper cycle
+        id: cycle
+        working-directory: strategy
+        continue-on-error: true
+        run: |
+          set +e
+          python scripts/paper_cycle.py
+          CYCLE_EXIT_CODE=$@?
+          echo "exit_code=$@{CYCLE_EXIT_CODE}" >> "$@{GITHUB_OUTPUT}"
+          exit 0
+
+      - name: Persist SQLite state and publish reports
+        if: always()
+        env:
+          REPOSITORY: ${{ github.repository }}
+          SOURCE_SHA: ${{ github.sha }}
+          CYCLE_EXIT_CODE: ${{ steps.cycle.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          API_ROOT="https://api.github.com/repos/$@{REPOSITORY}"
+
+          push_file() {
+            local branch="$@{1}"
+            local path="$@{2}"
+            local source="$@{3}"
+            local message="$@{4}"
+            local url="$@{API_ROOT}/contents/$@{path}"
+            local existing sha content payload response
+
+            existing="$(curl --silent --show-error \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $@{GH_TOKEN}" \
+              "$@{url}?ref=$@{branch}")"
+            sha="$(printf '%s' "$@{existing}" | jq -r '.sha // empty')"
+            content="$(base64 --wrap=0 "$@{source}")"
+            payload="$(jq -cn \
+              --arg message "$@{message}" \
+              --arg content "$@{content}" \
+              --arg branch "$@{branch}" \
+              --arg sha "$@{sha}" \
+              '{message:$message,content:$content,branch:$branch} +
+               (if $sha == "" then {} else {sha:$sha} end)')"
+            response="$(curl --fail --silent --show-error --location \
+              -X PUT \
+              -H "Accept: application/vnd.github+json" \
+              -H "Authorization: Bearer $@{GH_TOKEN}" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              -d "$@{payload}" \
+              "$@{url}")"
+            printf '%s' "$@{response}" | jq -e '.commit.sha' >/dev/null
+          }
+
+          DB_PATH="strategy/state/relative_trend.sqlite3"
+          if [ -f "$@{DB_PATH}" ]; then
+            mkdir -p /tmp/paper-persist
+            gzip --stdout "$@{DB_PATH}" > /tmp/paper-persist/state.sqlite3.gz
+            # The state branch stores ASCII base64(gzip(SQLite)); the Contents
+            # API applies its own outer base64 layer when writing that text file.
+            base64 --wrap=0 /tmp/paper-persist/state.sqlite3.gz \
+              > /tmp/paper-persist/state.sqlite3.gz.b64
+            push_file "paper-state" \
+              "state/relative_trend.sqlite3.gz.b64" \
+              "/tmp/paper-persist/state.sqlite3.gz.b64" \
+              "Persist live paper simulation state"
+          else
+            echo "No SQLite file was created; skipping state persistence." >&2
+          fi
+
+          for report in \
+            STATUS.md \
+            event_ledger.csv \
+            trade_history.csv \
+            equity_curve.csv \
+            equity_curve.svg \
+            drawdown_curve.svg \
+            market_universe.csv \
+            candidate_queue.csv
+          do
+            source="strategy/reports/$@{report}"
+            if [ -f "$@{source}" ]; then
+              push_file "main" "reports/$@{report}" "$@{source}" \
+                "Publish latest Bitget paper simulation $@{report}"
+            fi
+          done
+
+          echo "Source commit: $@{SOURCE_SHA}"
+          echo "Paper cycle exit code: $@{CYCLE_EXIT_CODE:-not reported}"
+
+      - name: Fail job when the paper cycle failed
+        if: steps.cycle.outputs.exit_code != '0'
+        run: |
+          echo "The paper cycle failed. Its SQLite state and reports were still persisted if present."
+          exit 1
