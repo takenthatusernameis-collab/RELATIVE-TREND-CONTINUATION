@@ -298,3 +298,94 @@ def risk_matched_inverse_vol_weights(
         gross_leverage=applied_leverage,
         risk_matched=desired_leverage <= max_gross_leverage + 1e-12,
     )
+
+
+def simulate_pair_entry_targets(
+    long_book: BookSnapshot,
+    short_book: BookSnapshot,
+    *,
+    now_ms: int,
+    long_target_notional_usdt: Decimal | str | float,
+    short_target_notional_usdt: Decimal | str | float,
+    long_size_multiplier: Decimal | str | float,
+    short_size_multiplier: Decimal | str | float,
+    long_min_trade_num: Decimal | str | float,
+    short_min_trade_num: Decimal | str | float,
+    long_min_trade_usdt: Decimal | str | float,
+    short_min_trade_usdt: Decimal | str | float,
+    long_max_market_order_qty: Decimal | str | float,
+    short_max_market_order_qty: Decimal | str | float,
+    long_taker_fee_rate: Decimal | str | float,
+    short_taker_fee_rate: Decimal | str | float,
+    max_notional_mismatch: Decimal | str | float | None = None,
+) -> tuple[Fill, Fill]:
+    """Fill independently sized long/short legs as one all-or-none pair.
+
+    A mismatch tolerance is used by equal-dollar sizing. Inverse-volatility
+    sizing intentionally permits unequal notionals and passes None.
+    """
+    validate_pair_books(long_book, short_book, now_ms=now_ms)
+    targets = (
+        _decimal(long_target_notional_usdt),
+        _decimal(short_target_notional_usdt),
+    )
+    if any(value <= ZERO for value in targets):
+        raise ValueError("both leg target notionals must be positive")
+    if max_notional_mismatch is not None:
+        mismatch_limit = _decimal(max_notional_mismatch)
+        if mismatch_limit < ZERO or mismatch_limit >= ONE:
+            raise ValueError("notional mismatch tolerance must be in [0,1)")
+
+    mid_prices = (
+        (long_book.bids[0].price + long_book.asks[0].price) / 2,
+        (short_book.bids[0].price + short_book.asks[0].price) / 2,
+    )
+    steps = (
+        _decimal(long_size_multiplier), _decimal(short_size_multiplier)
+    )
+    quantities = (
+        round_quantity_down(targets[0] / mid_prices[0], steps[0]),
+        round_quantity_down(targets[1] / mid_prices[1], steps[1]),
+    )
+    minimum_quantities = (
+        _decimal(long_min_trade_num), _decimal(short_min_trade_num)
+    )
+    minimum_notionals = (
+        _decimal(long_min_trade_usdt), _decimal(short_min_trade_usdt)
+    )
+    maximum_quantities = (
+        _decimal(long_max_market_order_qty), _decimal(short_max_market_order_qty)
+    )
+    fees = (
+        _decimal(long_taker_fee_rate), _decimal(short_taker_fee_rate)
+    )
+    for index, label in enumerate(("long", "short")):
+        quantity = quantities[index]
+        if quantity < minimum_quantities[index]:
+            raise ValueError(f"{label} leg is below Bitget's minimum quantity")
+        if quantity * mid_prices[index] < minimum_notionals[index]:
+            raise ValueError(f"{label} leg is below Bitget's minimum notional")
+        if maximum_quantities[index] > ZERO and quantity > maximum_quantities[index]:
+            raise ValueError(f"{label} leg exceeds Bitget's maximum market-order quantity")
+
+    long_fill = walk_book(
+        long_book, side="buy", base_quantity=quantities[0],
+        taker_fee_rate=fees[0],
+    )
+    short_fill = walk_book(
+        short_book, side="sell", base_quantity=quantities[1],
+        taker_fee_rate=fees[1],
+    )
+    if not long_fill.fully_filled or not short_fill.fully_filled:
+        raise ValueError("both legs must be fully fillable; pair entry rejected")
+    if (
+        long_fill.notional_usdt < minimum_notionals[0]
+        or short_fill.notional_usdt < minimum_notionals[1]
+    ):
+        raise ValueError("an executable leg is below Bitget's minimum notional")
+    if max_notional_mismatch is not None:
+        maximum = max(long_fill.notional_usdt, short_fill.notional_usdt)
+        mismatch = abs(long_fill.notional_usdt - short_fill.notional_usdt) / maximum
+        if mismatch > mismatch_limit:
+            raise ValueError("executable equal-exposure pair notionals exceed mismatch tolerance")
+    return long_fill, short_fill
