@@ -124,6 +124,7 @@ class BookSnapshot:
     timestamp_ms: int
     bids: tuple[BookLevel, ...]
     asks: tuple[BookLevel, ...]
+    quantity_unit: Literal["base_coin", "unverified"] = "unverified"
 
 
 @dataclass(frozen=True, slots=True)
