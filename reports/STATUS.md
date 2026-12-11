@@ -1,7 +1,7 @@
 # Bitget Relative Trend Continuation — Live Paper Status
 
-- Report timestamp (UTC): 2026-12-11T19:07:48.838000+00:00
-- Workflow run: 48854575381
+- Report timestamp (UTC): 2026-12-11T19:09:52.829000+00:00
+- Workflow run: 48854866046
 - Strategy: v0.1 (frozen)
 - Venue: Bitget public USDT-FUTURES perpetuals
 - Execution mode: public-data-only paper simulation; no real/testnet orders
@@ -11,8 +11,8 @@
 
 | Path | Initial capital | Cash | Latest valid equity | Valid marks | Max observed drawdown | Open legs |
 |---|---:|---:|---:|---:|---:|---:|
-| Equal Exposure | 100.00 | 100.00 | 100.00 | 14 | 0.00% | 0 |
-| Inverse Volatility | 100.00 | 100.00 | 100.00 | 14 | 0.00% | 0 |
+| Equal Exposure | 100.00 | 100.00 | 100.00 | 15 | 0.00% | 0 |
+| Inverse Volatility | 100.00 | 100.00 | 100.00 | 15 | 0.00% | 0 |
 
 ## Current positions and exit state
 
@@ -21,6 +21,13 @@ No open paper positions.
 
 ### Inverse Volatility
 No open paper positions.
+
+## Funding reconciliation
+
+- Closed position rows with complete funding valuation: 0
+- Closed position rows with incomplete funding valuation: 0
+- Observed settlements still awaiting exact marks: 0
+- Net realized P&L is shown only when the funding scan is complete through exit, all observed settlements have exact marks applied, and no known historical coverage gap overlaps the holding period.
 
 ## Closed trade history
 
@@ -36,8 +43,8 @@ Closed trades, exit-event history, equity observations and both charts are inten
 
 - Instrument records: 926
 - Eligible USDT perpetuals inventoried: 926
-- Readiness counts: {'HISTORY_PARTIAL': 195, 'HISTORY_PENDING': 646, 'SIGNAL_READY': 85}
-- History-page checkpoints: {'PARTIAL': 312, 'SUCCESS': 4610}
+- Readiness counts: {'HISTORY_PARTIAL': 210, 'HISTORY_PENDING': 626, 'SIGNAL_READY': 90}
+- History-page checkpoints: {'PARTIAL': 325, 'SUCCESS': 4934}
 - Pullback candidates: {'CONFIRMED': 1, 'PENDING': 6}
 
 A symbol is eligible for a signal only after complete daily/hourly history, current trend-majority confirmation and valid contract metadata. Candidate entries and exits also require fresh, ordered, non-crossed executable books and full depth for both legs. Missing data is never substituted.
@@ -73,8 +80,8 @@ A symbol is eligible for a signal only after complete daily/hourly history, curr
 
 ## Audit
 
-- Event records: 49
+- Event records: 51
 - Persisted positions: 0
-- Equity rows (both paths): 28
+- Equity rows (both paths): 30
 - No fixed take-profit, maximum holding period or synthetic price fills are used.
 - If either leg loses its five-of-nine daily trend majority, an explicit paired exit event is recorded. Both legs remain open until both executable exit fills are valid; a blocked exit is visible and retried on later five-minute cycles.
