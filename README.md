@@ -41,7 +41,7 @@ The two paper accounts each start with 100 USDT, independently. The simulation p
 - `reports/equity_curve.csv`, `equity_curve.svg` and `drawdown_curve.svg`.
 - `reports/market_universe.csv` and `reports/candidate_queue.csv`.
 
-An unavailable or stale mark remains unavailable; the simulator does not forward-fill it. A blocked exit remains a visible pending pair and is retried in later cycles.
+An unavailable or stale mark remains unavailable; the simulator does not forward-fill it. Order-book freshness is measured from the local response-receive timestamp, with a 10-second maximum age and a 5-second bounded allowance for exchange-clock lead. A blocked exit remains a visible pending pair and is retried in later cycles.
 
 ## Execution-unit convention
 
