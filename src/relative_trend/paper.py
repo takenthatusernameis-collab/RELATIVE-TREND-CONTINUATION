@@ -743,3 +743,97 @@ class PaperDatabase:
             "SELECT status,COUNT(*) n FROM history_pages GROUP BY status"
         ).fetchall()
         return {str(row["status"]): int(row["n"]) for row in rows}
+
+
+    def request_pair_exit(
+        self, *, path: str, event_ts: int, reason: str, details: Mapping[str, Any] | None = None
+    ) -> str | None:
+        """Persist a paired exit intent; it remains pending until both legs can close."""
+        if path not in PATHS or not reason.strip():
+            raise ValueError("known path and non-empty exit reason are required")
+        positions = self.open_positions(path)
+        if not positions:
+            return None
+        if len(positions) != 2:
+            raise RuntimeError("paper account invariant violated: open pair is not two legs")
+        key = f"pending_exit:{path}"
+        existing = self.get_meta(key)
+        if existing:
+            return json.loads(existing)["reference_id"]
+        pair_ids = {str(row["pair_id"]) for row in positions}
+        if len(pair_ids) != 1:
+            raise RuntimeError("paper account contains more than one open pair")
+        pair_id = next(iter(pair_ids))
+        reference_id = stable_id(path, "EXIT_REQUEST", pair_id, reason)
+        payload = {
+            "reference_id": reference_id,
+            "pair_id": pair_id,
+            "reason": reason,
+            "requested_ts": event_ts,
+            "details": dict(details or {}),
+        }
+        with self.transaction() as db:
+            db.execute(
+                "INSERT INTO metadata(key,value) VALUES(?,?)",
+                (key, _json(payload)),
+            )
+            for position in positions:
+                event_id = stable_id(
+                    path, "EXIT_REQUESTED", reference_id, position["symbol"]
+                )
+                db.execute(
+                    """INSERT OR IGNORE INTO events(
+                       event_id,event_ts,path,event_type,symbol,side,quantity,
+                       price,notional,fee,pnl,reference_id,details_json
+                       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        event_id, event_ts, path, "EXIT_REQUESTED",
+                        position["symbol"], position["side"], position["quantity"],
+                        None, None, "0", "0", reference_id,
+                        _json({"reason": reason, **dict(details or {})}),
+                    ),
+                )
+        return reference_id
+
+    def pending_exit(self, path: str) -> dict[str, Any] | None:
+        if path not in PATHS:
+            raise ValueError("unknown paper portfolio path")
+        raw = self.get_meta(f"pending_exit:{path}")
+        return json.loads(raw) if raw else None
+
+    def record_exit_blocked(self, *, path: str, event_ts: int,
+                            reference_id: str, reason: str,
+                            details: Mapping[str, Any] | None = None) -> None:
+        if path not in PATHS:
+            raise ValueError("unknown paper portfolio path")
+        with self.transaction() as db:
+            for position in self.open_positions(path):
+                event_id = stable_id(
+                    path, "EXIT_BLOCKED", reference_id, position["symbol"], reason
+                )
+                db.execute(
+                    """INSERT OR IGNORE INTO events(
+                       event_id,event_ts,path,event_type,symbol,side,quantity,
+                       price,notional,fee,pnl,reference_id,details_json
+                       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        event_id, event_ts, path, "EXIT_BLOCKED",
+                        position["symbol"], position["side"], position["quantity"],
+                        None, None, "0", "0", reference_id,
+                        _json({"reason": reason, **dict(details or {})}),
+                    ),
+                )
+
+    def complete_pair_exit(
+        self, *, path: str, event_ts: int, exit_prices: Mapping[str, Any],
+        exit_fees: Mapping[str, Any], reason: str, reference_id: str,
+    ) -> None:
+        """Atomically close both legs and clear the pending exit marker."""
+        self.close_pair(
+            path=path, event_ts=event_ts, exit_prices=exit_prices,
+            exit_fees=exit_fees, reason=reason, reference_id=reference_id,
+        )
+        self.connection.execute(
+            "DELETE FROM metadata WHERE key=?", (f"pending_exit:{path}",)
+        )
+        self.connection.commit()
