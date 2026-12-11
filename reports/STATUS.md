@@ -1,7 +1,7 @@
 # Bitget Relative Trend Continuation — Live Paper Status
 
-- Report timestamp (UTC): 2026-12-11T18:46:02.017000+00:00
-- Workflow run: 48850858265
+- Report timestamp (UTC): 2026-12-11T18:49:22.181000+00:00
+- Workflow run: 48851454749
 - Strategy: v0.1 (frozen)
 - Venue: Bitget public USDT-FUTURES perpetuals
 - Execution mode: public-data-only paper simulation; no real/testnet orders
@@ -11,8 +11,8 @@
 
 | Path | Initial capital | Cash | Latest valid equity | Valid marks | Max observed drawdown | Open legs |
 |---|---:|---:|---:|---:|---:|---:|
-| Equal Exposure | 100.00 | 100.00 | 100.00 | 7 | 0.00% | 0 |
-| Inverse Volatility | 100.00 | 100.00 | 100.00 | 7 | 0.00% | 0 |
+| Equal Exposure | 100.00 | 100.00 | 100.00 | 8 | 0.00% | 0 |
+| Inverse Volatility | 100.00 | 100.00 | 100.00 | 8 | 0.00% | 0 |
 
 ## Current positions and exit state
 
@@ -36,8 +36,8 @@ Closed trades, exit-event history, equity observations and both charts are inten
 
 - Instrument records: 926
 - Eligible USDT perpetuals inventoried: 926
-- Readiness counts: {'HISTORY_PARTIAL': 90, 'HISTORY_PENDING': 786, 'SIGNAL_READY': 50}
-- History-page checkpoints: {'PARTIAL': 166, 'SUCCESS': 2331}
+- Readiness counts: {'HISTORY_PARTIAL': 106, 'HISTORY_PENDING': 766, 'SIGNAL_READY': 54}
+- History-page checkpoints: {'PARTIAL': 175, 'SUCCESS': 2652}
 - Pullback candidates: {'PENDING': 6}
 
 A symbol is eligible for a signal only after complete daily/hourly history, current trend-majority confirmation and valid contract metadata. Candidate entries and exits also require fresh, ordered, non-crossed executable books and full depth for both legs. Missing data is never substituted.
@@ -73,8 +73,8 @@ A symbol is eligible for a signal only after complete daily/hourly history, curr
 
 ## Audit
 
-- Event records: 29
+- Event records: 31
 - Persisted positions: 0
-- Equity rows (both paths): 14
+- Equity rows (both paths): 16
 - No fixed take-profit, maximum holding period or synthetic price fills are used.
 - If either leg loses its five-of-nine daily trend majority, an explicit paired exit event is recorded. Both legs remain open until both executable exit fills are valid; a blocked exit is visible and retried on later five-minute cycles.
