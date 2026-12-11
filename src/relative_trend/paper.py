@@ -599,6 +599,90 @@ class PaperDatabase:
                 "UPDATE portfolios SET cash=? WHERE path=?", (str(cash), path)
             )
 
+
+    def open_pairs_atomically(
+        self, *, pair_id: str, event_ts: int,
+        paths: Mapping[str, Mapping[str, Any]],
+    ) -> None:
+        """Open both sizing paths in one transaction or open neither."""
+        if set(paths) != set(PATHS):
+            raise ValueError("both equal-exposure and inverse-volatility paths are required")
+        prepared: dict[str, list[tuple[str, str, Decimal, Decimal, Decimal, Decimal]]] = {}
+        for path, payload in paths.items():
+            legs = payload.get("legs")
+            if not isinstance(legs, Sequence) or len(legs) != 2:
+                raise ValueError(f"{path} requires exactly two pair legs")
+            sides: set[str] = set()
+            symbols: set[str] = set()
+            values = []
+            for leg in legs:
+                symbol = str(leg["symbol"])
+                side = str(leg["side"])
+                qty = _decimal(leg["quantity"])
+                price = _decimal(leg["price"])
+                fee = _decimal(leg["fee"])
+                notional = qty * price
+                if (
+                    side not in ("long", "short") or qty <= 0
+                    or price <= 0 or fee < 0 or symbol in symbols
+                ):
+                    raise ValueError(f"invalid {path} pair leg")
+                symbols.add(symbol)
+                sides.add(side)
+                values.append((symbol, side, qty, price, fee, notional))
+            if sides != {"long", "short"}:
+                raise ValueError(f"{path} pair must contain one long and one short")
+            prepared[path] = values
+
+        with self.transaction() as db:
+            for path in PATHS:
+                open_count = db.execute(
+                    "SELECT COUNT(*) AS n FROM positions WHERE path=? AND is_open=1",
+                    (path,),
+                ).fetchone()["n"]
+                if open_count:
+                    raise ValueError(f"{path} already has an open paper position")
+                if db.execute(
+                    "SELECT 1 FROM portfolios WHERE path=?", (path,)
+                ).fetchone() is None:
+                    raise KeyError(f"paper path {path} is not initialized")
+
+            for path in PATHS:
+                cash = Decimal(
+                    db.execute(
+                        "SELECT cash FROM portfolios WHERE path=?", (path,)
+                    ).fetchone()["cash"]
+                )
+                for symbol, side, qty, price, fee, notional in prepared[path]:
+                    position_id = stable_id(path, pair_id, symbol, side)
+                    db.execute(
+                        """INSERT INTO positions(
+                           position_id,pair_id,path,symbol,side,quantity,entry_price,
+                           entry_ts,entry_fee,entry_notional
+                           ) VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            position_id, pair_id, path, symbol, side, str(qty),
+                            str(price), event_ts, str(fee), str(notional),
+                        ),
+                    )
+                    cash -= fee
+                    event_id = stable_id(path, "PAIR_OPENED", pair_id, symbol)
+                    details = dict(paths[path].get("details") or {})
+                    db.execute(
+                        """INSERT INTO events(
+                           event_id,event_ts,path,event_type,symbol,side,quantity,
+                           price,notional,fee,pnl,reference_id,details_json
+                           ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (
+                            event_id, event_ts, path, "PAIR_OPENED", symbol, side,
+                            str(qty), str(price), str(notional), str(fee), "0",
+                            pair_id, _json(details),
+                        ),
+                    )
+                db.execute(
+                    "UPDATE portfolios SET cash=? WHERE path=?", (str(cash), path)
+                )
+
     def close_pair(
         self, *, path: str, event_ts: int, exit_prices: Mapping[str, Any],
         exit_fees: Mapping[str, Any], reason: str, reference_id: str,
