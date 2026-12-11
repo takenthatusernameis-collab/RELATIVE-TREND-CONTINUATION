@@ -32,14 +32,16 @@ def _fee_rate(value: Any, label: str) -> Decimal:
     return result
 
 
-def _contract_row(db: PaperDatabase, symbol: str) -> dict[str, Any]:
+def _contract_row(
+    db: PaperDatabase, symbol: str, *, require_eligible: bool = True
+) -> dict[str, Any]:
     row = db.connection.execute(
         "SELECT eligible,raw_json,execution_metadata_complete FROM instruments WHERE symbol=?",
         (symbol,),
     ).fetchone()
     if row is None:
         raise ValueError(f"contract metadata unavailable for {symbol}")
-    if not row["eligible"]:
+    if require_eligible and not row["eligible"]:
         raise ValueError(f"{symbol} is not currently strategy-eligible")
     metadata = json.loads(row["raw_json"])
     required = (
@@ -368,7 +370,7 @@ class PaperEngine:
         return outcomes
 
     def _exit_fee_rate(self, symbol: str) -> Decimal:
-        metadata = _contract_row(self.db, symbol)
+        metadata = _contract_row(self.db, symbol, require_eligible=False)
         return _fee_rate(metadata["takerFeeRate"], f"{symbol} taker fee rate")
 
     def attempt_pending_exits(self, now_ms: int) -> dict[str, str]:
