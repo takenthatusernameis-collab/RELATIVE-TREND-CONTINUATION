@@ -385,7 +385,8 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         lines.extend(
             [
                 "| Portfolio | Symbol | Side | Entry (UTC) | Exit (UTC) | "
-                "Entry slip (bps) | Exit slip (bps) | Gross P&L | Fees | Funding | Net P&L | Exit reason |",
+                "Entry slip (bps) | Exit slip (bps) | Gross P&L | Fees | "
+                "Funding | Net P&L | Exit reason |",
                 "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---|",
             ]
         )
