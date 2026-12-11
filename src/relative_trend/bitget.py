@@ -147,6 +147,10 @@ class BitgetPublicClient:
         rows = payload.get("data")
         if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
             raise BitgetAPIError("ticker response must be a list of objects")
+        request_time = payload.get("requestTime")
+        for row in rows:
+            if "ts" not in row and request_time not in (None, ""):
+                row["__request_time_ms"] = str(request_time)
         return rows
 
     def get_depth(
@@ -289,3 +293,53 @@ class BitgetPublicClient:
             rows,
             None if next_cursor in (None, "") else str(next_cursor),
         )
+
+
+    def get_history_mark_candles(
+        self,
+        *,
+        symbol: str,
+        product_type: str = "USDT-FUTURES",
+        granularity: str = "1m",
+        start_time_ms: int,
+        end_time_ms: int,
+        limit: int = 200,
+    ) -> list[Candle]:
+        """Get historical mark-price candles; caller validates exact settlement alignment."""
+        if start_time_ms < 0 or end_time_ms <= start_time_ms:
+            raise ValueError("invalid mark candle history range")
+        if not 1 <= limit <= 200:
+            raise ValueError("Bitget V2 mark candle limit must be in [1, 200]")
+        payload = self.get_json(
+            "/api/v2/mix/market/history-mark-candles",
+            {
+                "symbol": symbol,
+                "productType": product_type,
+                "granularity": granularity,
+                "startTime": start_time_ms,
+                "endTime": end_time_ms,
+                "limit": limit,
+            },
+        )
+        rows = payload.get("data")
+        if not isinstance(rows, list):
+            raise BitgetAPIError(f"mark candle response data is not a list for {symbol}")
+        candles: list[Candle] = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 5:
+                raise BitgetAPIError(f"invalid mark candle row for {symbol}: {row!r}")
+            try:
+                candles.append(
+                    Candle(
+                        timestamp_ms=int(row[0]),
+                        open=float(row[1]),
+                        high=float(row[2]),
+                        low=float(row[3]),
+                        close=float(row[4]),
+                        base_volume=float(row[5]) if len(row) > 5 else 0.0,
+                        quote_volume=float(row[6]) if len(row) > 6 else 0.0,
+                    )
+                )
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise BitgetAPIError(f"invalid mark candle values for {symbol}") from exc
+        return sorted(candles, key=lambda candle: candle.timestamp_ms)
