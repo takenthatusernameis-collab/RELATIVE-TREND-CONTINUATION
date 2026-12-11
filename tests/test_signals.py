@@ -89,6 +89,14 @@ def test_flat_close_channel_does_not_create_spurious_breakouts() -> None:
     assert result.neutral_votes == 1
 
 
+
+def test_price_breakout_after_flat_lookback_is_not_suppressed() -> None:
+    result = replay_donchian_ensemble(
+        candles_from_closes([10.0, 10.0, 11.0], interval_ms=DAILY_INTERVAL_MS),
+        lookbacks=(2,),
+    )
+    assert result.long_votes == 1
+
 def test_touch_of_a_non_flat_prior_donchian_boundary_counts_as_breakout() -> None:
     long_result = replay_donchian_ensemble(
         candles_from_closes([10.0, 12.0, 11.0, 12.0], interval_ms=DAILY_INTERVAL_MS),
