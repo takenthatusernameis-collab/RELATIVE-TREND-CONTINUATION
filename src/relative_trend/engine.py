@@ -426,6 +426,158 @@ class PaperEngine:
                 outcomes[path] = f"blocked: {reason}"
         return outcomes
 
+
+    def settle_funding(self, now_ms: int) -> dict[str, int]:
+        """Sync actual settled rates and apply them only with exact settlement marks."""
+        symbols = sorted({
+            str(position["symbol"])
+            for position in self.db.open_positions()
+        })
+        stats = {"symbols": 0, "records": 0, "applied": 0, "missing_marks": 0, "gaps": 0}
+        for symbol in symbols:
+            positions = [
+                position for position in self.db.open_positions()
+                if str(position["symbol"]) == symbol
+            ]
+            if not positions:
+                continue
+            earliest_entry = min(int(p["entry_ts"]) for p in positions)
+            watermark_key = f"funding_scanned_through:{symbol}"
+            prior_watermark = int(
+                self.db.get_meta(watermark_key, str(earliest_entry)) or earliest_entry
+            )
+            cursor = 1
+            oldest_seen: int | None = None
+            newest_seen = prior_watermark
+            pages = 0
+            reached_watermark = False
+            while cursor <= 100:
+                rows, next_cursor = self.client.get_funding_history(
+                    category="USDT-FUTURES", symbol=symbol, cursor=cursor, limit=100,
+                )
+                pages += 1
+                stats["records"] += len(rows)
+                parsed_page: list[tuple[int, Decimal, dict[str, Any]]] = []
+                for row in rows:
+                    try:
+                        funding_ts = int(row["fundingRateTimestamp"])
+                        rate = Decimal(str(row["fundingRate"]))
+                    except (KeyError, TypeError, ValueError, ArithmeticError):
+                        self.db.append_shared_event(
+                            event_ts=now_ms,
+                            event_type="FUNDING_RECORD_INVALID",
+                            reference_id=f"{symbol}:{cursor}:{json.dumps(row, sort_keys=True)}",
+                            symbol=symbol,
+                            details={"row": row},
+                        )
+                        continue
+                    if funding_ts <= 0 or not rate.is_finite():
+                        continue
+                    parsed_page.append((funding_ts, rate, row))
+                for funding_ts, rate, row in parsed_page:
+                    if funding_ts > now_ms:
+                        continue
+                    self.db.record_funding_rate(
+                        symbol=symbol, funding_ts=funding_ts, rate=rate,
+                        raw=row, retrieved_ts=now_ms,
+                    )
+                    newest_seen = max(newest_seen, funding_ts)
+                    oldest_seen = (
+                        funding_ts if oldest_seen is None
+                        else min(oldest_seen, funding_ts)
+                    )
+                if parsed_page and min(x[0] for x in parsed_page) <= prior_watermark:
+                    reached_watermark = True
+                    break
+                if len(rows) < 100 or not next_cursor:
+                    reached_watermark = True
+                    break
+                try:
+                    next_number = int(next_cursor)
+                except (TypeError, ValueError):
+                    break
+                if next_number <= cursor or next_number > 100:
+                    break
+                cursor = next_number
+            if pages >= 100 and not reached_watermark:
+                stats["gaps"] += 1
+                self.db.append_shared_event(
+                    event_ts=now_ms,
+                    event_type="FUNDING_HISTORY_PAGE_LIMIT_REACHED",
+                    reference_id=f"{symbol}:{now_ms // 3_600_000}",
+                    symbol=symbol,
+                    details={
+                        "pages": pages,
+                        "oldest_timestamp_seen": oldest_seen,
+                        "prior_watermark": prior_watermark,
+                        "no_unobserved_funding_is_assumed": True,
+                    },
+                )
+            else:
+                self.db.set_meta(watermark_key, now_ms)
+            stats["symbols"] += 1
+
+            for position in positions:
+                position_id = str(position["position_id"])
+                entry_ts = int(position["entry_ts"])
+                records = self.db.funding_records(
+                    symbol, start_ts=entry_ts - 1, end_ts=now_ms,
+                )
+                for record in records:
+                    funding_ts = int(record["funding_ts"])
+                    if self.db.funding_already_applied(
+                        path=str(position["path"]),
+                        position_id=position_id,
+                        funding_ts=funding_ts,
+                    ):
+                        continue
+                    # The 1m mark candle must open at the exact exchange settlement
+                    # timestamp; using a neighboring candle would fabricate notional.
+                    try:
+                        mark_candles = self.client.get_history_mark_candles(
+                            symbol=symbol,
+                            product_type="USDT-FUTURES",
+                            granularity="1m",
+                            start_time_ms=max(0, funding_ts - 60_000),
+                            end_time_ms=funding_ts + 60_000,
+                            limit=5,
+                        )
+                        exact = [
+                            candle for candle in mark_candles
+                            if candle.timestamp_ms == funding_ts
+                        ]
+                        if len(exact) != 1:
+                            raise ValueError(
+                                "no unique mark-price candle starts at funding settlement"
+                            )
+                        mark_price = Decimal(str(exact[0].open))
+                        self.db.apply_funding(
+                            path=str(position["path"]),
+                            position_id=position_id,
+                            event_ts=funding_ts,
+                            rate=record["rate"],
+                            mark_price=mark_price,
+                            mark_timestamp_ms=exact[0].timestamp_ms,
+                        )
+                        stats["applied"] += 1
+                    except Exception as exc:
+                        stats["missing_marks"] += 1
+                        self.db.append_event(
+                            event_ts=now_ms,
+                            path=str(position["path"]),
+                            event_type="FUNDING_MARK_UNAVAILABLE",
+                            reference_id=f"{position_id}:{funding_ts}",
+                            symbol=symbol,
+                            side=str(position["side"]),
+                            details={
+                                "settlement_timestamp_ms": funding_ts,
+                                "rate": record["rate"],
+                                "reason": f"{type(exc).__name__}: {exc}",
+                                "funding_not_applied": True,
+                            },
+                        )
+        return stats
+
     def mark_to_market(
         self, *, now_ms: int, tickers: dict[str, dict[str, Any]]
     ) -> dict[str, dict[str, Any]]:
@@ -439,11 +591,18 @@ class PaperEngine:
                 ticker = tickers.get(symbol, {})
                 field = "bidPr" if position["side"] == "long" else "askPr"
                 raw = ticker.get(field)
+                timestamp_raw = ticker.get("ts", ticker.get("__request_time_ms"))
                 try:
                     price = Decimal(str(raw))
-                except Exception:
+                    source_ts = int(timestamp_raw)
+                except (TypeError, ValueError, ArithmeticError):
                     price = None
-                if price is None or not price.is_finite() or price <= 0:
+                    source_ts = 0
+                if (
+                    price is None or not price.is_finite() or price <= 0
+                    or source_ts <= 0 or now_ms - source_ts < 0
+                    or now_ms - source_ts > 300_000
+                ):
                     marks[symbol] = None
                 else:
                     marks[symbol] = price
