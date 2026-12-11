@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from decimal import Decimal
 from types import SimpleNamespace
 
 from relative_trend.engine import PaperEngine
@@ -238,7 +239,7 @@ def test_funding_mark_unavailable_before_close_is_reconciled_after_close(
             for event in settled
         }
         for path in PATHS:
-            assert amounts[(path, "AAAUSDT")] == "-0.5"
-            assert amounts[(path, "BBBUSDT")] == "0.5"
+            assert Decimal(amounts[(path, "AAAUSDT")]) == Decimal("-0.5")
+            assert Decimal(amounts[(path, "BBBUSDT")]) == Decimal("0.5")
     finally:
         db.close()
