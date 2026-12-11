@@ -1,67 +1,82 @@
-# Repository status
+# Repository status — Bitget live paper simulation
 
 **Report date:** 2026-12-11  
 **Repository:** takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION  
 **Venue:** Bitget public API  
-**Strategy version:** v0.1 — specification frozen  
-**Paper account:** Not initialized  
-**Paper positions:** None  
-**Scheduled paper runner:** Not activated  
-**Live orders/private API:** Prohibited
+**Strategy:** v0.1 (frozen)  
+**Execution mode:** deterministic public-data-only paper simulation  
+**Real/testnet order placement:** prohibited
 
-## Verified results
+## Operating state
 
-### Automated code validation
+- [x] Five-minute best-effort scheduled paper workflow is enabled on `main`.
+- [x] One serialized state writer is configured; overlapping paper workflows are not allowed.
+- [x] SQLite account, position, candidate, funding, event and equity state is implemented.
+- [x] A dedicated `paper-state` branch exists for canonical database persistence.
+- [x] Reports are published to `main` after each paper cycle.
+- [ ] **First successful scheduled paper cycle not yet verified in this status snapshot.**
+- [ ] The first cycle must initialize two independent 100 USDT paper accounts and begin incremental full-universe history warm-up before any signal can be acted on.
 
-- [x] Python 3.12 package builds and installs in GitHub Actions.
-- [x] Ruff lint passes.
-- [x] 40 deterministic tests pass (including causal stop timing, flat-channel and fail-closed data checks).
-- [x] Tests run: https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48826110967
+No paper trades or realized strategy results are claimed here. The persistent branch was last inspected with only its initial `state/.gitkeep`; verify the first cycle's state artifact before treating the accounts as initialized.
 
-### Bitget public API preflight
+## Strategy and lifecycle implemented
 
-- [x] Read-only preflight completed without endpoint/schema errors.
-- [x] Full Bitget product inventory returned 976 rows: 926 USDT-FUTURES, 50 USDC-FUTURES, 0 COIN-FUTURES.
-- [x] All 926 currently eligible USDT-FUTURES perpetuals reconciled to the USDT tickers endpoint; zero missing tickers and zero unexpected tickers.
-- [x] Diagnostic samples at low, median and high reported turnover returned ordered, non-crossed merge-depth books, 1H and 1Dutc candles, current funding and historical funding response schemas.
-- [x] Contract execution metadata required by the first adapter pass was present for all three diagnostic sample contracts.
-- [x] Full JSON inventory and sample evidence uploaded as a GitHub Actions artifact: https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48826110938
-- [x] Refreshed preflight confirms zero malformed catalogue/ticker/funding rows; depth quantity units remain explicitly unverified and execution remains BLOCKED.
+- [x] Complete current Bitget contract inventory across USDT-FUTURES, COIN-FUTURES and USDC-FUTURES, with the initial trading portfolio restricted to all eligible USDT-FUTURES perpetuals and no arbitrary symbol cap.
+- [x] Incremental, resumable history collector with 361 completed 1Dutc candles and 2,163 completed 1H candles required for signal readiness.
+- [x] Nine completed-daily Donchian trend models and causal replay.
+- [x] Hourly 2,160-return z-score pullback event, threshold crossing, four-hour confirmation and deterministic asynchronous pair selection.
+- [x] Two parallel 100 USDT paths: equal-dollar primary and inverse-volatility risk-matched alternative capped at 2x gross.
+- [x] Atomic pair entry across both paths; each pair requires both legs, valid sizes, metadata, fresh book snapshots and full executable depth.
+- [x] Explicit exit lifecycle: `EXIT_REQUESTED`, `EXIT_RETRY`, `EXIT_BLOCKED`, and `PAIR_CLOSED`. Either held leg losing the corresponding five-of-nine trend majority requests closure of both legs.
+- [x] A blocked exit keeps both legs open and pending; subsequent cycles retry. The engine does not intentionally create a single-leg close.
+- [x] Conditional daily rebalance after a new completed daily candle when either leg's notional drift is at least 20%.
+- [x] Actual observed funding settlements only, deduplicated and applied only when an exact settlement-time mark is available.
+- [x] Executable-side ticker mark-to-market with freshness limits and missing-mark visibility; no forward-filling.
+- [x] Human-readable STATUS, event ledger, trade history, equity CSV/SVG and drawdown SVG.
+- [x] No code generation, automatic hypothesis creation, self-modification or strategy-parameter tuning in the scheduled process.
 
-### Important preflight limitations
+## Bitget universe preflight
 
-- [ ] **Depth quantity units remain unverified.** Bitget's merge-depth response describes each level as [price, quantity] but does not explicitly identify the unit in the schema reviewed. The adapter marks book quantity units as unverified; pair-entry simulation rejects such books. No fill can be recorded until the merge-depth quantity convention is reconciled against Bitget's instrument/order specifications with a reviewed test.
-- [ ] The preflight was a schema/sample check, not a full historical backfill. The sample request returned up to 200 hourly candles and 90 daily candles per symbol. That does not satisfy the 2,160-return hourly baseline or 360-day trend warm-up.
-- [ ] Only the latest 90 days of official historical funding are available from the documented Bitget endpoint. The longer series must be collected prospectively.
-- [ ] Historical OHLCV cannot reconstruct historical executable order-book fills or slippage.
-- [ ] The preflight does not create simulated positions or test profitability.
+Last recorded public preflight: [GitHub Actions run 48826110938](https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48826110938).
 
-## Implemented
+- Total catalogue rows: 976 (926 USDT-FUTURES, 50 USDC-FUTURES, 0 COIN-FUTURES).
+- Eligible USDT-FUTURES perpetuals: 926.
+- Ticker reconciliation: 926/926, with zero missing and zero unexpected tickers.
+- Preflight sampled order-book, candle and funding schemas at low/median/high turnover points; it was not a full historical-data warm-up.
 
-- [x] Dedicated repository; existing MEXC-only research and separate Bitget–MEXC convergence repos were not modified.
-- [x] Frozen deterministic strategy specification and research controls.
-- [x] Nine-horizon close-based Donchian trend ensemble with symmetric short-side adaptation.
-- [x] Hourly standardized pullback threshold crossing and confirmation logic.
-- [x] Asynchronous candidate queues/pair ranking and expiry primitives.
-- [x] Decimal-based book-walk fills, taker-fee calculations and both-leg entry guard.
-- [x] Funding cash-flow primitive, 20% exposure-drift test and inverse-volatility risk matching.
-- [x] Public-read-only Bitget contract, ticker, candles, depth and funding adapter.
-- [x] Complete catalogue classification with exclusion reasons and no arbitrary top-N cap.
-- [x] Manual, read-only API preflight workflow and automated lint/unit-test workflow.
+The five-minute runner maintains the full universe in SQLite and warms 20 history symbols per cycle by default, while rotating through 100 signal-ready symbols per cycle. New or partially warmed symbols stay visible with explicit readiness status. Do not confuse inventory count with history-ready or signal-ready count.
 
-## Not yet implemented
+## Exchange data and execution conventions
 
-- [ ] Paginated full-history collection for all 926 eligible USDT perpetuals, including explicit per-symbol warm-up and gap status.
-- [ ] Point-in-time listing/delisting lifecycle history and a true historical universe.
-- [ ] Durable raw-data store, source manifests, backfill cursors and funding-settlement capture.
-- [ ] Reviewed verification of merge-depth quantity units, contract-size mapping and full fill/reduce/exit accounting.
-- [ ] Complete pair portfolio engine with event-sourced trade/funding/rebalance ledger and crash recovery.
-- [ ] Daily equity/drawdown outputs and equal-exposure versus risk-matched inverse-volatility paths.
-- [ ] Historical baseline/ablation backtests and chronological out-of-sample evaluation.
-- [ ] Serialized five-minute paper cycle and persistent paper-state branch.
+- [x] The adapter now uses Bitget V3 `/api/v3/market/orderbook`, with up to 1,000 levels.
+- [x] USDT-FUTURES depth quantity is represented as base coin based on cross-endpoint consistency with Bitget's documented base-coin futures order quantity and public-fill size convention.
+- [ ] The V3 order-book response itself says only `quantity`, not the unit. The base-coin mapping is a disclosed, cross-endpoint inference—not a direct field-level statement. The preflight output retains this caveat. Monitor this convention and revise the adapter if Bitget publishes a contradictory unit.
+- [ ] The first end-to-end live paper run must confirm that the order-book response schema and quantity mapping are valid against live samples before any fill is accepted.
 
-## Current decision
+Official reference pages: [Bitget Market Data / Order Book and Public Fills](https://www.bitget.com/docs/catalog/market/market-data) and [Bitget Order Management](https://www.bitget.com/docs/catalog/trading/order-management).
 
-**NO PAPER TRADING YET.** The repo now has a tested strategy core and a successful Bitget public-data preflight, but it does not yet have complete historical warm-up, verified depth quantity units, durable paper accounting or a running paper-simulation workflow. Do not initialize a paper account, report trades/equity, or describe the simulator as active until those blockers are cleared and the remaining acceptance criteria in the implementation plan pass.
+Other constraints:
+- Bitget's documented historical candle endpoint is limited to 200 rows per request and 90-day request windows; the collector paginates and stores explicit coverage state.
+- Bitget historical settled funding is limited to the latest 90 days. Longer realized-funding history must be captured prospectively.
+- Historical OHLCV does not reconstruct historical executable order-book fills or slippage.
+- A successful preflight or workflow heartbeat does not establish profitability.
 
-The next safe stage is full, paginated market-history ingestion with per-symbol coverage manifests, then resolve Bitget book quantity units and build the durable event-sourced paper ledger. The public preflight itself is not a trading system.
+## Validation
+
+- Previous baseline CI run: [48826326168](https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/runs/48826326168) passed 40 tests.
+- New paired-exit integration tests cover (i) both trend-loss exit requests, (ii) atomic both-leg closes on fresh books, and (iii) insufficient depth leaving both legs open and pending.
+- A new test found and triggered a fix for standalone SQLite event writes leaving implicit transactions open before later atomic writes. The updated CI run is pending.
+- Do not use the prior 40-test run as evidence that the newly changed code passes. The latest result must be green before the scheduled cycle can pass its pre-cycle CI gate.
+
+Latest validation workflow: [Tests](https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/workflows/tests.yml).  
+Paper workflow: [Bitget Relative Trend Continuation Paper Simulation](https://github.com/takenthatusernameis-collab/RELATIVE-TREND-CONTINUATION/actions/workflows/paper-simulation.yml).
+
+## Current operational priorities
+
+1. Obtain a green current CI run, including paired-exit integration tests and SQLite transaction tests.
+2. Verify a successful scheduled paper cycle and confirm that the SQLite state file is written to `paper-state` and current reports are published to `main`.
+3. Monitor warm-up coverage until symbols achieve `SIGNAL_READY`; no warm-up history is retroactively traded.
+4. Confirm the V3 order-book schema and disclosed base-coin inference from live public samples; if inconsistent or ambiguous, the affected entry/exit stays blocked.
+5. Confirm that each entry and exit is represented by immutable events, both portfolio paths remain synchronized, and the combined STATUS contains the current trade history and equity/drawdown curves.
+
+**No performance claim is made.** No trade, return, Sharpe, Sortino or drawdown result should be reported until supported by observed paper ledger data.
