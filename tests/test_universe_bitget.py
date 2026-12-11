@@ -121,6 +121,7 @@ def test_v3_usdt_orderbook_uses_inferred_base_coin_quantities(
         {"category": "USDT-FUTURES", "symbol": "BTCUSDT", "limit": "1000"},
     )]
     assert book.quantity_unit == "base_coin"
+    assert book.received_timestamp_ms is not None
     assert book.asks[0].base_quantity == Decimal("10.000")
     assert book.bids[0].base_quantity == Decimal("20.000")
 
