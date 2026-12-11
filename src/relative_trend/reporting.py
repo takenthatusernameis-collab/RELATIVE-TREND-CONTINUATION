@@ -451,6 +451,9 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         "window; future settlements are captured prospectively.",
         "",
     ]
+    lines += [
+        "## Performance reports",
+        "",
         "![Equity curve](equity_curve.svg)",
         "",
         "[Combined event ledger](event_ledger.csv) · [Trade history](trade_history.csv) · "
