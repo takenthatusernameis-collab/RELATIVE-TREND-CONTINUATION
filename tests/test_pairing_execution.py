@@ -125,6 +125,7 @@ def book(
     bid: str,
     ask: str,
     quantity: str = "10",
+    received_timestamp_ms: int | None = None,
 ) -> BookSnapshot:
     return BookSnapshot(
         symbol=symbol,
@@ -132,6 +133,7 @@ def book(
         bids=(BookLevel(Decimal(bid), Decimal(quantity)),),
         asks=(BookLevel(Decimal(ask), Decimal(quantity)),),
         quantity_unit="base_coin",
+        received_timestamp_ms=received_timestamp_ms,
     )
 
 
@@ -179,6 +181,49 @@ def test_pair_entry_rejects_stale_or_skewed_books() -> None:
     short_book = book("BBBUSDT", timestamp_ms=now - 1_000, bid="49.9", ask="50")
     with pytest.raises(ValueError, match="stale or future"):
         pair_fill(long_book, short_book, now)
+
+
+def test_pair_entry_accepts_small_exchange_clock_lead_at_local_receipt() -> None:
+    local_now = 1_700_000_000_000
+    long_book = book(
+        "AAAUSDT",
+        timestamp_ms=local_now + 1_500,
+        received_timestamp_ms=local_now + 1_000,
+        bid="100",
+        ask="100.1",
+    )
+    short_book = book(
+        "BBBUSDT",
+        timestamp_ms=local_now + 500,
+        received_timestamp_ms=local_now + 1_000,
+        bid="49.9",
+        ask="50",
+    )
+
+    long_fill, short_fill = pair_fill(long_book, short_book, local_now)
+
+    assert long_fill.fully_filled and short_fill.fully_filled
+
+
+def test_pair_entry_rejects_exchange_clock_lead_beyond_tolerance() -> None:
+    local_now = 1_700_000_000_000
+    long_book = book(
+        "AAAUSDT",
+        timestamp_ms=local_now + 6_000,
+        received_timestamp_ms=local_now + 500,
+        bid="100",
+        ask="100.1",
+    )
+    short_book = book(
+        "BBBUSDT",
+        timestamp_ms=local_now + 5_500,
+        received_timestamp_ms=local_now + 500,
+        bid="49.9",
+        ask="50",
+    )
+
+    with pytest.raises(ValueError, match="clock-skew tolerance"):
+        pair_fill(long_book, short_book, local_now)
 
 
 def test_pair_entry_rejects_insufficient_depth_on_either_leg() -> None:
