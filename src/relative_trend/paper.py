@@ -664,6 +664,58 @@ class PaperDatabase:
                     "DELETE FROM metadata WHERE key=?", (f"pending_exit:{path}",)
                 )
 
+
+    def record_funding_rate(
+        self, *, symbol: str, funding_ts: int, rate: Any,
+        raw: Mapping[str, Any], retrieved_ts: int,
+    ) -> None:
+        rate_d = _decimal(rate)
+        if not symbol.strip() or funding_ts <= 0 or retrieved_ts <= 0:
+            raise ValueError("funding symbol and timestamps are required")
+        self.connection.execute(
+            """INSERT INTO funding(symbol,funding_ts,rate,raw_json,retrieved_ts)
+               VALUES(?,?,?,?,?)
+               ON CONFLICT(symbol,funding_ts) DO UPDATE SET
+                 rate=excluded.rate,raw_json=excluded.raw_json,
+                 retrieved_ts=excluded.retrieved_ts""",
+            (symbol, funding_ts, str(rate_d), _json(raw), retrieved_ts),
+        )
+
+    def funding_records(
+        self, symbol: str, *, start_ts: int = 0, end_ts: int | None = None
+    ) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM funding WHERE symbol=? AND funding_ts>?"
+        params: list[Any] = [symbol, start_ts]
+        if end_ts is not None:
+            sql += " AND funding_ts<=?"
+            params.append(end_ts)
+        sql += " ORDER BY funding_ts"
+        return [
+            dict(row)
+            for row in self.connection.execute(sql, params).fetchall()
+        ]
+
+    def funding_already_applied(
+        self, *, path: str, position_id: str, funding_ts: int
+    ) -> bool:
+        row = self.connection.execute(
+            """SELECT 1 FROM funding_applied
+               WHERE path=? AND position_id=? AND funding_ts=?""",
+            (path, position_id, funding_ts),
+        ).fetchone()
+        return row is not None
+
+    def append_shared_event(
+        self, *, event_ts: int, event_type: str, reference_id: str,
+        symbol: str | None = None, details: Mapping[str, Any] | None = None,
+    ) -> str:
+        event_id = self.append_event(
+            event_ts=event_ts, path="shared", event_type=event_type,
+            reference_id=reference_id, symbol=symbol, details=details,
+        )
+        self.connection.commit()
+        return event_id
+
     def apply_funding(
         self, *, path: str, position_id: str, event_ts: int,
         rate: Any, mark_price: Any, mark_timestamp_ms: int,
@@ -695,19 +747,10 @@ class PaperDatabase:
             )
             if cur.rowcount == 0:
                 return Decimal(0)
-            db.execute(
-                """UPDATE positions SET funding_pnl=CAST(funding_pnl AS TEXT)
-                   WHERE position_id=?""",
-                (position_id,),
-            )
             prior = Decimal(row["funding_pnl"])
             db.execute(
                 "UPDATE positions SET funding_pnl=? WHERE position_id=?",
                 (str(prior + amount), position_id),
-            )
-            db.execute(
-                "UPDATE portfolios SET cash=CAST(cash AS TEXT) WHERE path=?",
-                (path,),
             )
             cash_row = db.execute(
                 "SELECT cash FROM portfolios WHERE path=?", (path,)
