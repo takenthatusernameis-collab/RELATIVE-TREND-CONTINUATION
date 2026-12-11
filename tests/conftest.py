@@ -1,3 +1,4 @@
+# ruff: noqa: I001 -- pytest fixture imports remain a single isolated block.
 from __future__ import annotations
 
 from relative_trend.models import Candle
