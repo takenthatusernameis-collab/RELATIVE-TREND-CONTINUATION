@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from decimal import Decimal, ROUND_DOWN
 from math import isfinite, sqrt
-from typing import Literal, Sequence
+from typing import Literal
 
 from .models import (
     BookSnapshot,
