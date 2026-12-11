@@ -150,6 +150,32 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
                 "retry_required": True,
             },
         )
+        db.upsert_candidate(
+            candidate_id="report-long-pending",
+            symbol="CCCUSDT",
+            side="long",
+            event_ts=NOW + 1_000,
+            expiry_ts=NOW + 14_400_000,
+            z_score=-1.2,
+            event_votes=6,
+            turnover_24h="10000",
+        )
+        db.upsert_candidate(
+            candidate_id="report-short-confirmed",
+            symbol="DDDUSDT",
+            side="short",
+            event_ts=NOW + 1_000,
+            expiry_ts=NOW + 14_400_000,
+            z_score=1.3,
+            event_votes=7,
+            turnover_24h="12000",
+        )
+        db.confirm_candidate(
+            "report-short-confirmed",
+            confirmation_ts=NOW + 2_000,
+            trend_votes=6,
+        )
+
         db.append_shared_event(
             event_ts=NOW + 2_100,
             event_type="FUNDING_HISTORY_COVERAGE_GAP",
@@ -181,6 +207,12 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
         assert "Entry slip (bps)" in status
         assert "Exit slip (bps)" in status
         assert "Funding valuation" in status
+        assert (
+            "- Unconsumed candidate queue by side: long pending=1, confirmed=0; "
+            "short pending=0, confirmed=1"
+        ) in status
+        assert "Pairing readiness: blocked: no confirmed long candidate" in status
+        assert "Pair entry requires one confirmed long and one confirmed short" in status
         assert "Closed position rows with complete funding valuation: 2" in status
         assert "Closed position rows with incomplete funding valuation: 2" in status
         assert "INCOMPLETE:historical_funding_outside_exchange_coverage" in status
