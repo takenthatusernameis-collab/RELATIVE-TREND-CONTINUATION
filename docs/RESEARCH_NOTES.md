@@ -7,8 +7,8 @@ Research checked on 11 December 2026. These references motivate the experiment a
 **Zarattini, Pagani and Barbon (2025), “Catching Crypto Trends: A Tactical Approach for Bitcoin and Altcoins,” Swiss Finance Institute Research Paper 25-80.**
 
 - Working paper, first posted 6 May 2025 and subsequently revised.
-- The core directional model aggregates nine stateful Donchian closing-price horizons: 5, 10, 20, 30, 60, 90, 150, 250 and 360 days.
-- A submodel enters long on a new N-day closing-price high and exits on a ratcheting midpoint stop based on the N-day maximum and minimum closes.
+- The paper uses nine stateful Donchian closing-price horizons: 5, 10, 20, 30, 60, 90, 150, 250 and 360 days. Each long-only submodel enters on the close reaching its upper channel and exits on a ratcheting midpoint stop.
+- The nine submodels are equally combined as sub-portfolios. Each sleeve is sized to a 25% annualized volatility target using 90-day realized volatility, with exposure capped at 2x. A 20% no-trade band applies to volatility-only resizing; signal changes are immediate.
 - The published study is long-only and uses a rotational cross-sectional spot universe. Its reported returns and Sharpe ratio are not transferable to this repo.
 - It does not test the proposed Bitget perpetual market-neutral pair, symmetric short leg, hourly pullback z-score, confirmation candle, or asynchronous candidate queues.
 
@@ -18,7 +18,7 @@ References:
 - Independent implementation/specification reference: https://github.com/LineGM/catching_crypto_trends
 - A secondary summary of the channel and volatility rules: https://www.cxoadvisory.com/technical-trading/crypto-asset-trend-following-strategies/
 
-The repository uses the published long-side mechanics as a reference and makes its short-side, five-of-nine direction threshold, hourly entry overlay and pair portfolio explicit adaptations. Those adaptations require their own evidence.
+The repository uses the close-based Donchian state machines as a reference but does not reproduce the source portfolio: its five-of-nine directional threshold replaces the paper's equal-weighted nine-sleeve blend, it omits the paper's 25% volatility-target sizing in the primary paired portfolio, and it adds a symmetric short side, hourly entry overlay and market-neutral pair construction. Those adaptations require their own evidence. The stop must be evaluated using yesterday's known stop before it is ratcheted for the next day; the current-day close must never trigger against a stop only computed from that same close.
 
 ## 2. Intraday momentum and reversal evidence
 
