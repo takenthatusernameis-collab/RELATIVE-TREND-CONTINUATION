@@ -72,38 +72,41 @@ def replay_donchian_ensemble(
             prior_closes = closes[index - lookback : index]
             upper = max(prior_closes)
             lower = min(prior_closes)
-            midpoint = (upper + lower) / 2.0
+            # The stop update for the next day uses a window including today's close.
+            # The stop tested today must remain the value known before today's close.
+            current_window = closes[index - lookback + 1 : index + 1]
+            current_midpoint = (max(current_window) + min(current_window)) / 2.0
             close = closes[index]
 
             if direction == 0:
-                if close > upper:
+                if close >= upper:
                     direction = 1
-                    trailing_stop = midpoint
-                elif close < lower:
+                    trailing_stop = current_midpoint
+                elif close <= lower:
                     direction = -1
-                    trailing_stop = midpoint
+                    trailing_stop = current_midpoint
                 continue
 
             if direction == 1:
                 if trailing_stop is None:
                     raise RuntimeError("long Donchian state is missing its trailing stop")
-                new_stop = max(trailing_stop, midpoint)
-                if close < new_stop:
+                if close <= trailing_stop:
                     direction = 0
                     trailing_stop = None
                 else:
-                    trailing_stop = new_stop
+                    # Ratchet only after surviving today's close; effective tomorrow.
+                    trailing_stop = max(trailing_stop, current_midpoint)
                 continue
 
             if direction == -1:
                 if trailing_stop is None:
                     raise RuntimeError("short Donchian state is missing its trailing stop")
-                new_stop = min(trailing_stop, midpoint)
-                if close > new_stop:
+                if close >= trailing_stop:
                     direction = 0
                     trailing_stop = None
                 else:
-                    trailing_stop = new_stop
+                    # Symmetric short-side adaptation: lower stop only after survival.
+                    trailing_stop = min(trailing_stop, current_midpoint)
                 continue
 
             raise RuntimeError("invalid Donchian direction state")
