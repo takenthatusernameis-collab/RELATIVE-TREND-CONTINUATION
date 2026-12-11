@@ -39,7 +39,7 @@ def test_two_portfolio_paths_open_in_one_transaction(tmp_path):
                 "inverse_volatility": portfolio_payload("0.4", "1.2"),
             },
         )
-        assert set(db.open_positions()) == {row["path"] for row in db.open_positions()}
+        assert {row["path"] for row in db.open_positions()} == set(PATHS)
         assert len(db.open_positions("equal_exposure")) == 2
         assert len(db.open_positions("inverse_volatility")) == 2
         assert db.cash("equal_exposure") == Decimal("99.90")
