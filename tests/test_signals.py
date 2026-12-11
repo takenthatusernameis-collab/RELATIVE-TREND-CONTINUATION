@@ -78,6 +78,30 @@ def test_short_stop_is_lowered_only_after_surviving_the_current_close() -> None:
     )
     assert next_result.states[0].direction == 0
 
+
+def test_flat_close_channel_does_not_create_spurious_breakouts() -> None:
+    result = replay_donchian_ensemble(
+        candles_from_closes([10.0] * 20, interval_ms=DAILY_INTERVAL_MS),
+        lookbacks=(5,),
+    )
+    assert result.long_votes == 0
+    assert result.short_votes == 0
+    assert result.neutral_votes == 1
+
+
+def test_touch_of_a_non_flat_prior_donchian_boundary_counts_as_breakout() -> None:
+    long_result = replay_donchian_ensemble(
+        candles_from_closes([10.0, 12.0, 11.0, 12.0], interval_ms=DAILY_INTERVAL_MS),
+        lookbacks=(2,),
+    )
+    assert long_result.long_votes == 1
+
+    short_result = replay_donchian_ensemble(
+        candles_from_closes([12.0, 10.0, 11.0, 10.0], interval_ms=DAILY_INTERVAL_MS),
+        lookbacks=(2,),
+    )
+    assert short_result.short_votes == 1
+
 def test_nine_trend_models_can_become_long() -> None:
     closes = [100.0 + index for index in range(400)]
     result = replay_donchian_ensemble(
