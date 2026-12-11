@@ -97,6 +97,28 @@ def _is_aligned(candle: Candle, interval_ms: int) -> bool:
     return candle.timestamp_ms % interval_ms == 0
 
 
+
+def _group_missing(
+    timestamps: Sequence[int], interval_ms: int, max_candles: int
+) -> list[tuple[int, int]]:
+    """Group missing candle opens into aligned, bounded inclusive ranges."""
+    if interval_ms <= 0 or max_candles <= 0:
+        raise ValueError("interval and page size must be positive")
+    ordered = sorted(set(timestamps))
+    if not ordered:
+        return []
+    groups: list[tuple[int, int]] = []
+    first = prior = ordered[0]
+    for timestamp in ordered[1:]:
+        count = (prior - first) // interval_ms + 1
+        if timestamp != prior + interval_ms or count >= max_candles:
+            groups.append((first, prior))
+            first = timestamp
+        prior = timestamp
+    groups.append((first, prior))
+    return groups
+
+
 class HistoryCollector:
     """One serialized writer; successful pages are durable checkpoints."""
 
@@ -225,23 +247,28 @@ class HistoryCollector:
         requested = skipped = written = errors = 0
 
         # Daily Donchian states are path-dependent. Replay from the first full
-        # post-listing UTC day instead of warm-starting a model at an arbitrary
-        # rolling window. If Bitget exposes no listing time, retain the symbol
-        # but do not claim its trend state is complete.
+        # post-listing UTC day. Recompute missing timestamps rather than assuming
+        # a later candle proves earlier pages were complete.
         daily_rows = self.db.candles(symbol, "1Dutc")
         if launch_ms is not None:
             daily_start = ((launch_ms + DAY_MS - 1) // DAY_MS) * DAY_MS
-            daily_next = daily_rows[-1].timestamp_ms + DAY_MS if daily_rows else daily_start
-            daily_start = max(daily_start, daily_next)
             if daily_start <= latest_day:
-                a, b, c = self._collect_range(
-                    symbol=symbol, granularity="1Dutc", interval_ms=DAY_MS,
-                    start_ms=daily_start, end_exclusive_ms=latest_day + DAY_MS,
-                    max_candles=DAILY_PAGE_CANDLES, now_ms=now_ms,
-                )
-                requested += a
-                skipped += b
-                written += c
+                existing_daily = {c.timestamp_ms for c in daily_rows}
+                missing_daily = [
+                    ts for ts in range(daily_start, latest_day + 1, DAY_MS)
+                    if ts not in existing_daily
+                ]
+                for hole_start, hole_end in _group_missing(
+                    missing_daily, DAY_MS, DAILY_PAGE_CANDLES
+                ):
+                    a, b, c = self._collect_range(
+                        symbol=symbol, granularity="1Dutc", interval_ms=DAY_MS,
+                        start_ms=hole_start, end_exclusive_ms=hole_end + DAY_MS,
+                        max_candles=DAILY_PAGE_CANDLES, now_ms=now_ms,
+                    )
+                    requested += a
+                    skipped += b
+                    written += c
         else:
             errors += 1
             self.db.connection.execute(
@@ -250,21 +277,23 @@ class HistoryCollector:
             )
             self.db.connection.commit()
 
-        # The pullback engine needs the latest 2,163 completed hourly candles.
-        # Keep older records for audit, but only backfill the exact warm-up window
-        # on first use and then append new completed bars incrementally.
-        hourly_rows = self.db.candles(symbol, "1H")
+        # Pullback z-scores require the latest 2,163 completed hourly candles.
+        # Repair holes in that rolling window and append newly completed bars.
         target_hour_start = latest_hour - (HOURLY_REQUIRED - 1) * HOUR_MS
-        if hourly_rows:
-            hourly_start = max(
-                target_hour_start, hourly_rows[-1].timestamp_ms + HOUR_MS
-            )
-        else:
-            hourly_start = target_hour_start
-        if hourly_start <= latest_hour:
+        hourly_rows = self.db.candles(
+            symbol, "1H", limit=HOURLY_REQUIRED + 2
+        )
+        existing_hourly = {c.timestamp_ms for c in hourly_rows}
+        missing_hourly = [
+            ts for ts in range(target_hour_start, latest_hour + 1, HOUR_MS)
+            if ts not in existing_hourly
+        ]
+        for hole_start, hole_end in _group_missing(
+            missing_hourly, HOUR_MS, HOURLY_PAGE_CANDLES
+        ):
             a, b, c = self._collect_range(
                 symbol=symbol, granularity="1H", interval_ms=HOUR_MS,
-                start_ms=hourly_start, end_exclusive_ms=latest_hour + HOUR_MS,
+                start_ms=hole_start, end_exclusive_ms=hole_end + HOUR_MS,
                 max_candles=HOURLY_PAGE_CANDLES, now_ms=now_ms,
             )
             requested += a
@@ -275,22 +304,29 @@ class HistoryCollector:
         hourly_rows = self.db.candles(
             symbol, "1H", limit=HOURLY_REQUIRED + 2
         )
+        daily_start_expected = (
+            ((launch_ms + DAY_MS - 1) // DAY_MS) * DAY_MS
+            if launch_ms is not None else None
+        )
         daily_ready = (
-            launch_ms is not None
+            daily_start_expected is not None
             and len(daily_rows) >= DAILY_REQUIRED
+            and daily_rows[0].timestamp_ms == daily_start_expected
             and all(
                 b.timestamp_ms - a.timestamp_ms == DAY_MS
                 for a, b in zip(daily_rows, daily_rows[1:])
             )
             and daily_rows[-1].timestamp_ms == latest_day
         )
+        recent_hourly = hourly_rows[-HOURLY_REQUIRED:]
         hourly_ready = (
-            len(hourly_rows) >= HOURLY_REQUIRED
+            len(recent_hourly) == HOURLY_REQUIRED
+            and recent_hourly[0].timestamp_ms == target_hour_start
+            and recent_hourly[-1].timestamp_ms == latest_hour
             and all(
                 b.timestamp_ms - a.timestamp_ms == HOUR_MS
-                for a, b in zip(hourly_rows[-HOURLY_REQUIRED:], hourly_rows[-HOURLY_REQUIRED+1:])
+                for a, b in zip(recent_hourly, recent_hourly[1:])
             )
-            and hourly_rows[-1].timestamp_ms == latest_hour
         )
         metadata = self.db.connection.execute(
             "SELECT execution_metadata_complete FROM instruments WHERE symbol=?",
