@@ -13,6 +13,9 @@ from relative_trend.history import (
 def test_latest_completed_open_never_uses_current_incomplete_candle():
     assert latest_completed_open(10 * HOUR_MS + 23, HOUR_MS) == 9 * HOUR_MS
     assert latest_completed_open(10 * DAY_MS + 1, DAY_MS) == 9 * DAY_MS
+    # At the exact boundary, the candle that just closed is the latest usable bar.
+    assert latest_completed_open(10 * HOUR_MS, HOUR_MS) == 9 * HOUR_MS
+    assert latest_completed_open(10 * DAY_MS, DAY_MS) == 9 * DAY_MS
 
 
 def test_history_ranges_are_aligned_non_overlapping_and_bounded():
