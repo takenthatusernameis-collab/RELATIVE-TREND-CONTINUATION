@@ -188,9 +188,9 @@ class BitgetPublicClient:
             timestamp_ms=timestamp,
             bids=bids,
             asks=asks,
-            # Cross-checked against the separate EXCHANGE-CONVERGENCE Bitget
-            # USDT-M adapter: merge-depth levels are already base-asset units.
-            quantity_unit="base_coin",
+            # Bitget's merge-depth schema labels this field only "quantity".
+            # Keep it unverified until a venue-level unit cross-check is recorded.
+            quantity_unit="unverified",
         )
 
     def get_history_candles(
