@@ -377,3 +377,52 @@ class HistoryCollector:
             candles_written=written, errors=errors,
             readiness=self.db.instrument_counts(),
         )
+
+
+    def process_ready_batch(self, now_ms: int, batch_size: int = 100) -> CollectionStats:
+        """Refresh recent closed bars for signal-ready symbols on a rotating cursor."""
+        if now_ms <= 0 or batch_size <= 0:
+            raise ValueError("now_ms and batch_size must be positive")
+        symbols = self.db.ready_symbols()
+        total = len(symbols)
+        if not total:
+            return CollectionStats(0, 0, 0, 0, 0, 0, self.db.instrument_counts())
+        cursor = int(self.db.get_meta("signal_refresh_cursor", "0") or "0") % total
+        chosen = [symbols[(cursor + index) % total] for index in range(min(batch_size, total))]
+        self.db.set_meta("signal_refresh_cursor", (cursor + len(chosen)) % total)
+        processed = pages = skipped = written = errors = 0
+        for symbol in chosen:
+            a, b, c, e = self._sync_symbol(symbol, now_ms)
+            pages += a
+            skipped += b
+            written += c
+            errors += e
+            processed += 1
+        return CollectionStats(
+            symbols_seen=total, symbols_processed=processed,
+            pages_requested=pages, pages_skipped=skipped,
+            candles_written=written, errors=errors,
+            readiness=self.db.instrument_counts(),
+        )
+
+    def sync_symbols(self, symbols: list[str], now_ms: int) -> CollectionStats:
+        """Refresh the latest closed bars for held positions before risk management."""
+        if now_ms <= 0:
+            raise ValueError("now_ms must be positive")
+        pages = skipped = written = errors = processed = 0
+        for symbol in sorted(set(symbols)):
+            if symbol not in self.db.eligible_symbols():
+                errors += 1
+                continue
+            a, b, c, e = self._sync_symbol(symbol, now_ms)
+            pages += a
+            skipped += b
+            written += c
+            errors += e
+            processed += 1
+        return CollectionStats(
+            symbols_seen=len(set(symbols)), symbols_processed=processed,
+            pages_requested=pages, pages_skipped=skipped,
+            candles_written=written, errors=errors,
+            readiness=self.db.instrument_counts(),
+        )
