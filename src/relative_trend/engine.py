@@ -9,7 +9,9 @@ from typing import Any
 
 from .bitget import BitgetPublicClient
 from .execution import (
+    needs_rebalance,
     risk_matched_inverse_vol_weights,
+    round_quantity_down,
     simulate_pair_entry_targets,
     validate_pair_books,
     walk_book,
@@ -290,6 +292,249 @@ class PaperEngine:
                 )
                 outcomes[path] = "blocked"
         return outcomes
+
+    def rebalance_daily(self, now_ms: int) -> dict[str, str]:
+        """Apply the frozen 20% notional drift band on a new completed daily bar."""
+        outcomes: dict[str, str] = {}
+        for path in PATHS:
+            positions = self.db.open_positions(path)
+            if not positions:
+                continue
+            if self.db.pending_exit(path):
+                outcomes[path] = "skipped_exit_pending"
+                continue
+            if len(positions) != 2:
+                outcomes[path] = "blocked_invalid_pair_state"
+                continue
+            by_side = {str(row["side"]): row for row in positions}
+            if set(by_side) != {"long", "short"}:
+                outcomes[path] = "blocked_invalid_pair_sides"
+                continue
+            trends = {
+                str(row["symbol"]): current_trend(self.db, str(row["symbol"]))
+                for row in positions
+            }
+            if any(trend is None or trend.processed_through_ms is None
+                   for trend in trends.values()):
+                outcomes[path] = "blocked_daily_trend_unavailable"
+                continue
+            daily_timestamps = {
+                int(trend.processed_through_ms) for trend in trends.values()
+            }
+            if len(daily_timestamps) != 1:
+                outcomes[path] = "blocked_daily_candle_skew"
+                continue
+            daily_ts = next(iter(daily_timestamps))
+            last_eval = int(
+                self.db.get_meta(f"last_rebalance_eval:{path}", "0") or "0"
+            )
+            if daily_ts <= last_eval:
+                outcomes[path] = "no_new_daily_candle"
+                continue
+
+            try:
+                long_position = by_side["long"]
+                short_position = by_side["short"]
+                long_metadata = _contract_row(
+                    self.db, str(long_position["symbol"])
+                )
+                short_metadata = _contract_row(
+                    self.db, str(short_position["symbol"])
+                )
+                long_book = self.client.get_depth(str(long_position["symbol"]))
+                short_book = self.client.get_depth(str(short_position["symbol"]))
+                validate_pair_books(long_book, short_book, now_ms=now_ms)
+                mid_prices = {
+                    "long": (
+                        long_book.bids[0].price + long_book.asks[0].price
+                    ) / Decimal("2"),
+                    "short": (
+                        short_book.bids[0].price + short_book.asks[0].price
+                    ) / Decimal("2"),
+                }
+                nav = self.db.cash(path)
+                for side, position in by_side.items():
+                    entry = Decimal(position["entry_price"])
+                    quantity = Decimal(position["quantity"])
+                    direction = Decimal(1) if side == "long" else Decimal(-1)
+                    nav += direction * (
+                        mid_prices[side] - entry
+                    ) * quantity
+                if nav <= 0:
+                    raise ValueError("non-positive NAV prevents daily rebalance")
+
+                if path == "equal_exposure":
+                    target_notionals = {
+                        "long": nav / Decimal("2"),
+                        "short": nav / Decimal("2"),
+                    }
+                    risk_details: dict[str, Any] = {
+                        "sizing": "equal_dollar",
+                        "gross_leverage": 1.0,
+                        "risk_matched": True,
+                    }
+                else:
+                    long_target, short_target, risk_details = _risk_matched_targets(
+                        self.db,
+                        long_symbol=str(long_position["symbol"]),
+                        short_symbol=str(short_position["symbol"]),
+                        nav=nav,
+                    )
+                    target_notionals = {
+                        "long": long_target,
+                        "short": short_target,
+                    }
+
+                actual_notionals = {
+                    side: Decimal(position["quantity"]) * mid_prices[side]
+                    for side, position in by_side.items()
+                }
+                needs = any(
+                    needs_rebalance(
+                        actual_notionals[side],
+                        target_notionals[side],
+                        threshold=Decimal("0.20"),
+                    )
+                    for side in ("long", "short")
+                )
+                if not needs:
+                    self.db.append_event(
+                        event_ts=now_ms,
+                        path=path,
+                        event_type="DAILY_REBALANCE_NOT_NEEDED",
+                        reference_id=f"{path}:{daily_ts}",
+                        details={
+                            "daily_candle_timestamp_ms": daily_ts,
+                            "actual_notionals": {
+                                side: str(value)
+                                for side, value in actual_notionals.items()
+                            },
+                            "target_notionals": {
+                                side: str(value)
+                                for side, value in target_notionals.items()
+                            },
+                            "drift_threshold": "0.20",
+                        },
+                    )
+                    self.db.set_meta(f"last_rebalance_eval:{path}", daily_ts)
+                    outcomes[path] = "not_needed"
+                    continue
+
+                adjustments: dict[str, dict[str, Any]] = {}
+                fill_details: dict[str, Any] = {}
+                for side, position in by_side.items():
+                    symbol = str(position["symbol"])
+                    metadata = (
+                        long_metadata if side == "long" else short_metadata
+                    )
+                    current_quantity = Decimal(position["quantity"])
+                    target_quantity = round_quantity_down(
+                        target_notionals[side] / mid_prices[side],
+                        metadata["sizeMultiplier"],
+                    )
+                    delta = target_quantity - current_quantity
+                    if target_quantity <= 0:
+                        raise ValueError(f"{side} target is below the positive quantity floor")
+                    if delta == 0:
+                        adjustments[symbol] = {
+                            "new_quantity": current_quantity,
+                            "fee": Decimal("0"),
+                        }
+                        fill_details[side] = {"delta_quantity": "0", "fill": None}
+                        continue
+                    order_quantity = abs(delta)
+                    minimum_quantity = _positive_decimal(
+                        metadata["minTradeNum"], f"{symbol} minimum order quantity"
+                    )
+                    minimum_notional = _positive_decimal(
+                        metadata["minTradeUSDT"], f"{symbol} minimum order notional"
+                    )
+                    maximum_quantity = Decimal(str(metadata["maxMarketOrderQty"]))
+                    if order_quantity < minimum_quantity:
+                        raise ValueError(
+                            f"{symbol} rebalance order is below minimum quantity"
+                        )
+                    if maximum_quantity > 0 and order_quantity > maximum_quantity:
+                        raise ValueError(
+                            f"{symbol} rebalance order exceeds maximum market quantity"
+                        )
+                    expected_notional = order_quantity * mid_prices[side]
+                    if expected_notional < minimum_notional:
+                        raise ValueError(
+                            f"{symbol} rebalance order is below minimum USDT notional"
+                        )
+                    if side == "long":
+                        order_side = "buy" if delta > 0 else "sell"
+                    else:
+                        order_side = "sell" if delta > 0 else "buy"
+                    book = long_book if side == "long" else short_book
+                    fill = walk_book(
+                        book,
+                        side=order_side,
+                        base_quantity=order_quantity,
+                        taker_fee_rate=_fee_rate(
+                            metadata["takerFeeRate"], f"{symbol} taker fee rate"
+                        ),
+                    )
+                    if not fill.fully_filled or fill.notional_usdt < minimum_notional:
+                        raise ValueError(
+                            f"{symbol} rebalance quantity is not fully executable"
+                        )
+                    adjustments[symbol] = {
+                        "new_quantity": target_quantity,
+                        "fill_price": fill.vwap,
+                        "fee": fill.fee_usdt,
+                    }
+                    fill_details[side] = {
+                        "delta_quantity": str(delta),
+                        "order_side": order_side,
+                        "fill_vwap": str(fill.vwap),
+                        "fill_notional": str(fill.notional_usdt),
+                        "fee": str(fill.fee_usdt),
+                    }
+
+                reference_id = f"{path}:{daily_ts}"
+                self.db.rebalance_pair(
+                    path=path,
+                    event_ts=now_ms,
+                    adjustments=adjustments,
+                    reference_id=reference_id,
+                )
+                self.db.append_event(
+                    event_ts=now_ms,
+                    path=path,
+                    event_type="DAILY_PAIR_REBALANCED",
+                    reference_id=reference_id,
+                    details={
+                        "daily_candle_timestamp_ms": daily_ts,
+                        "fill_details": fill_details,
+                        "target_notionals": {
+                            side: str(value)
+                            for side, value in target_notionals.items()
+                        },
+                        "risk_sizing": risk_details,
+                        "threshold": "0.20",
+                        "original_pair_id": positions[0]["pair_id"],
+                    },
+                )
+                self.db.set_meta(f"last_rebalance_eval:{path}", daily_ts)
+                outcomes[path] = "rebalanced"
+            except Exception as exc:
+                reason = f"{type(exc).__name__}: {exc}"
+                self.db.append_event(
+                    event_ts=now_ms,
+                    path=path,
+                    event_type="DAILY_REBALANCE_BLOCKED",
+                    reference_id=f"{path}:{daily_ts}:{now_ms // 300_000}",
+                    details={
+                        "daily_candle_timestamp_ms": daily_ts,
+                        "reason": reason,
+                        "pair_unchanged": True,
+                    },
+                )
+                outcomes[path] = f"blocked: {reason}"
+        return outcomes
+
 
     def request_daily_exits(self, now_ms: int) -> dict[str, str]:
         """Create a paired exit event only after a new completed daily candle."""
