@@ -384,6 +384,32 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
 
     readiness = db.instrument_counts()
     page_counts = db.page_counts()
+    candidate_side_status = {
+        (str(row["side"]), str(row["status"])): int(row["n"])
+        for row in db.connection.execute(
+            """SELECT side,status,COUNT(*) AS n FROM candidates
+               WHERE consumed_pair_id IS NULL AND status IN ('PENDING','CONFIRMED')
+               GROUP BY side,status"""
+        ).fetchall()
+    }
+    candidate_queue = {
+        side: {
+            status.lower(): candidate_side_status.get((side, status), 0)
+            for status in ("PENDING", "CONFIRMED")
+        }
+        for side in ("long", "short")
+    }
+    confirmed_longs = candidate_queue["long"]["confirmed"]
+    confirmed_shorts = candidate_queue["short"]["confirmed"]
+    if not confirmed_longs:
+        pairing_readiness = "blocked: no confirmed long candidate"
+    elif not confirmed_shorts:
+        pairing_readiness = "blocked: no confirmed short candidate"
+    else:
+        pairing_readiness = (
+            "both directions represented; selection still checks distinct symbols, "
+            "current trend majorities, expiry and the four-hour event gap"
+        )
     pending_exits = {path: db.pending_exit(path) for path in PATHS}
     health_event = next(
         (event for event in reversed(events)
@@ -538,6 +564,18 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         f"- Readiness counts: {readiness}",
         f"- History-page checkpoints: {page_counts}",
         f"- Pullback candidates: {db.candidate_counts()}",
+        (
+            "- Unconsumed candidate queue by side: "
+            f"long pending={candidate_queue['long']['pending']}, "
+            f"confirmed={confirmed_longs}; "
+            f"short pending={candidate_queue['short']['pending']}, "
+            f"confirmed={confirmed_shorts}"
+        ),
+        f"- Pairing readiness: {pairing_readiness}",
+        "",
+        "Pair entry requires one confirmed long and one confirmed short on different "
+        "symbols, both retaining their current trend majorities and satisfying the "
+        "four-hour event-time gap. Fresh, fully executable books are checked separately.",
         "",
         "A symbol is eligible for a signal only after complete daily/hourly history, "
         "current trend-majority confirmation and valid contract metadata. Candidate "
