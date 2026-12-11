@@ -116,6 +116,8 @@ def validate_pair_books(
 ) -> None:
     _validate_book(long_book)
     _validate_book(short_book)
+    if long_book.quantity_unit != "base_coin" or short_book.quantity_unit != "base_coin":
+        raise ValueError("Bitget depth quantity unit has not been verified as base coin")
     if long_book.symbol == short_book.symbol:
         raise ValueError("long and short instruments must differ")
     for book in (long_book, short_book):
