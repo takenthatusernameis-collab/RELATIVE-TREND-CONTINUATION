@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -76,6 +77,7 @@ def _books(timestamp_ms: int, *, long_bid_depth: str = "5") -> dict[str, BookSna
             bids=(BookLevel(Decimal("101"), Decimal(long_bid_depth)),),
             asks=(BookLevel(Decimal("102"), Decimal("5")),),
             quantity_unit="base_coin",
+            received_timestamp_ms=timestamp_ms,
         ),
         "BBBUSDT": BookSnapshot(
             symbol="BBBUSDT",
@@ -83,6 +85,7 @@ def _books(timestamp_ms: int, *, long_bid_depth: str = "5") -> dict[str, BookSna
             bids=(BookLevel(Decimal("49"), Decimal("5")),),
             asks=(BookLevel(Decimal("51"), Decimal("5")),),
             quantity_unit="base_coin",
+            received_timestamp_ms=timestamp_ms,
         ),
     }
 
@@ -164,6 +167,14 @@ def test_fresh_executable_books_close_both_legs_of_both_paths_atomically(tmp_pat
         ]
         assert len(closed_events) == 4
         assert all(row["price"] is not None for row in closed_events)
+        for event in closed_events:
+            execution = json.loads(event["details_json"])["execution"]
+            assert execution["book_timestamp_ms"] == NOW + 65_000
+            assert execution["book_received_timestamp_ms"] == NOW + 65_000
+            assert execution["book_age_ms_at_receive"] == 0
+            assert execution["fully_filled"] is True
+            assert execution["quantity_unit"] == "base_coin"
+            assert "slippage_bps_vs_snapshot_mid" in execution
     finally:
         db.close()
 
