@@ -759,9 +759,10 @@ class PaperEngine:
             )
             cursor = 1
             oldest_seen: int | None = None
-            newest_seen = prior_watermark
             pages = 0
             reached_watermark = False
+            pagination_exhausted = False
+            pagination_error: str | None = None
             while cursor <= 100:
                 rows, next_cursor = self.client.get_funding_history(
                     category="USDT-FUTURES", symbol=symbol, cursor=cursor, limit=100,
@@ -792,7 +793,6 @@ class PaperEngine:
                         symbol=symbol, funding_ts=funding_ts, rate=rate,
                         raw=row, retrieved_ts=now_ms,
                     )
-                    newest_seen = max(newest_seen, funding_ts)
                     oldest_seen = (
                         funding_ts if oldest_seen is None
                         else min(oldest_seen, funding_ts)
@@ -801,31 +801,66 @@ class PaperEngine:
                     reached_watermark = True
                     break
                 if len(rows) < 100 or not next_cursor:
-                    reached_watermark = True
+                    pagination_exhausted = True
                     break
                 try:
                     next_number = int(next_cursor)
                 except (TypeError, ValueError):
+                    pagination_error = f"non_numeric_next_cursor:{next_cursor!r}"
                     break
                 if next_number <= cursor or next_number > 100:
+                    pagination_error = (
+                        f"invalid_next_cursor:{next_number};current_cursor:{cursor}"
+                    )
                     break
                 cursor = next_number
-            if pages >= 100 and not reached_watermark:
+
+            scan_complete = reached_watermark or pagination_exhausted
+            if reached_watermark:
+                self.db.set_meta(watermark_key, now_ms)
+            elif pagination_exhausted:
+                # The endpoint has no older pages available. If its oldest
+                # returned settlement is newer than our previous watermark,
+                # retain an explicit coverage-gap event before advancing to
+                # capture future settlements on subsequent cycles.
+                if oldest_seen is not None and oldest_seen > prior_watermark:
+                    stats["gaps"] += 1
+                    self.db.append_shared_event(
+                        event_ts=now_ms,
+                        event_type="FUNDING_HISTORY_COVERAGE_GAP",
+                        reference_id=f"{symbol}:{prior_watermark}:{oldest_seen}",
+                        symbol=symbol,
+                        details={
+                            "oldest_available_settlement_ms": oldest_seen,
+                            "prior_watermark_ms": prior_watermark,
+                            "gap_start_exclusive_ms": prior_watermark,
+                            "gap_end_exclusive_ms": oldest_seen,
+                            "likely_cause": "exchange_historical_funding_window_exhausted",
+                            "historical_funding_not_fabricated": True,
+                        },
+                    )
+                self.db.set_meta(watermark_key, now_ms)
+            else:
+                # A malformed cursor, a non-increasing cursor or the page
+                # ceiling is not evidence that the previous watermark was
+                # reached. Keep the prior watermark so a later cycle retries
+                # the same interval instead of silently losing settlements.
                 stats["gaps"] += 1
                 self.db.append_shared_event(
                     event_ts=now_ms,
-                    event_type="FUNDING_HISTORY_PAGE_LIMIT_REACHED",
-                    reference_id=f"{symbol}:{now_ms // 3_600_000}",
+                    event_type="FUNDING_HISTORY_SCAN_INCOMPLETE",
+                    reference_id=f"{symbol}:{prior_watermark}:{now_ms // 3_600_000}",
                     symbol=symbol,
                     details={
                         "pages": pages,
                         "oldest_timestamp_seen": oldest_seen,
-                        "prior_watermark": prior_watermark,
-                        "no_unobserved_funding_is_assumed": True,
+                        "prior_watermark_ms": prior_watermark,
+                        "pagination_error": pagination_error,
+                        "page_ceiling_reached": pages >= 100,
+                        "watermark_advanced": False,
+                        "retry_required": True,
                     },
                 )
-            else:
-                self.db.set_meta(watermark_key, now_ms)
             stats["symbols"] += 1
 
             for position in positions:
