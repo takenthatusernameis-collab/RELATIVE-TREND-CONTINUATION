@@ -321,6 +321,58 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
             )
         lines.append("")
 
+    closed_trades = [row for row in trade_rows if row["gross_realized_pnl"] is not None]
+    lines += [
+        "## Closed trade history",
+        "",
+    ]
+    if closed_trades:
+        lines.extend(
+            [
+                "| Portfolio | Symbol | Side | Entry (UTC) | Exit (UTC) | "
+                "Gross P&L | Fees | Funding | Net P&L | Exit reason |",
+                "|---|---|---|---|---|---:|---:|---:|---:|---|",
+            ]
+        )
+        for trade in closed_trades:
+            fees = float(trade["entry_fee"]) + float(trade["exit_fee"] or 0)
+            net = trade["net_realized_pnl"]
+            lines.append(
+                f"| {trade['path'].replace('_', ' ').title()} | {trade['symbol']} | "
+                f"{trade['side']} | {trade['entry_time_utc']} | "
+                f"{trade['exit_time_utc']} | {_fmt(trade['gross_realized_pnl'], 4)} | "
+                f"{_fmt(fees, 4)} | {_fmt(trade['funding_pnl'], 4)} | "
+                f"{_fmt(net, 4)} | {trade['close_reason']} |"
+            )
+    else:
+        lines.append("No closed paper trades yet.")
+    exit_events = [
+        event for event in events
+        if event["event_type"] in {
+            "EXIT_REQUESTED", "EXIT_RETRY", "EXIT_BLOCKED", "PAIR_CLOSED",
+            "DAILY_TREND_RETAINED",
+        }
+    ][-20:]
+    lines += ["", "## Recent exit events", ""]
+    if exit_events:
+        lines += [
+            "| Time (UTC) | Path | Event | Symbol | Details |",
+            "|---|---|---|---|---|",
+        ]
+        for event in exit_events:
+            lines.append(
+                f"| {event['event_time_utc']} | {event['path']} | "
+                f"{event['event_type']} | {event['symbol'] or '—'} | "
+                f"{html.escape(event['details_json'])} |"
+            )
+    else:
+        lines.append("No exit events recorded yet.")
+    lines.append("")
+    lines.append(
+        "Closed trades, exit-event history, equity observations and both charts "
+        "are intentionally presented in this same status file."
+    )
+    lines.append("")
     lines += [
         "## Data readiness",
         "",
