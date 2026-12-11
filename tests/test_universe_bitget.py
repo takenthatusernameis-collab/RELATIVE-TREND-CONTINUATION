@@ -6,8 +6,6 @@ from typing import Any
 import pytest
 
 from relative_trend.bitget import BitgetPublicClient
-from relative_trend.execution import simulate_pair_entry
-from relative_trend.models import BookLevel, BookSnapshot
 from relative_trend.universe import PRODUCT_TYPES, classify_contract, inventory_contracts
 
 
@@ -85,38 +83,26 @@ def test_contract_duplicate_within_category_fails_closed() -> None:
         )
 
 
-def test_orderbook_quantity_unit_is_not_assumed() -> None:
-    now = 1_700_000_000_000
-    unverified = BookSnapshot(
-        symbol="AAAUSDT",
-        timestamp_ms=now,
-        bids=(BookLevel(Decimal("99"), Decimal("2")),),
-        asks=(BookLevel(Decimal("100"), Decimal("2")),),
+def test_bitget_merge_depth_quantity_is_base_asset_units(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = BitgetPublicClient()
+    monkeypatch.setattr(
+        client,
+        "get_json",
+        lambda path, params: {
+            "code": "00000",
+            "data": {
+                "asks": [["101", "10.000"]],
+                "bids": [["100", "20.000"]],
+                "ts": "1700000000000",
+            },
+        },
     )
-    verified = BookSnapshot(
-        symbol="BBBUSDT",
-        timestamp_ms=now,
-        bids=(BookLevel(Decimal("49"), Decimal("2")),),
-        asks=(BookLevel(Decimal("50"), Decimal("2")),),
-        quantity_unit="base_coin",
-    )
-    with pytest.raises(ValueError, match="quantity unit has not been verified"):
-        simulate_pair_entry(
-            unverified,
-            verified,
-            now_ms=now,
-            target_notional_usdt="50",
-            long_size_multiplier="0.001",
-            short_size_multiplier="0.001",
-            long_min_trade_num="0.001",
-            short_min_trade_num="0.001",
-            long_min_trade_usdt="5",
-            short_min_trade_usdt="5",
-            long_max_market_order_qty="100",
-            short_max_market_order_qty="100",
-            long_taker_fee_rate="0.0006",
-            short_taker_fee_rate="0.0006",
-        )
+    book = client.get_depth("BTCUSDT", "USDT-FUTURES")
+    assert book.quantity_unit == "base_coin"
+    assert book.asks[0].base_quantity == Decimal("10.000")
+    assert book.bids[0].base_quantity == Decimal("20.000")
 
 
 def test_bitget_history_candle_parser(monkeypatch: pytest.MonkeyPatch) -> None:
