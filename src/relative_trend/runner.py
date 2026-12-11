@@ -4,9 +4,9 @@ from __future__ import annotations
 import json
 import os
 import time
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
-from decimal import Decimal, InvalidOperation
 
 from .bitget import BitgetPublicClient
 from .engine import PaperEngine
