@@ -122,10 +122,11 @@ class FakeDepthClient:
         self.requested.append(symbol)
         return BookSnapshot(
             symbol=symbol,
-            timestamp_ms=1_800_000_000_000,
+            timestamp_ms=1_800_000_002_000,
             bids=(BookLevel(Decimal("100"), Decimal("10")),),
             asks=(BookLevel(Decimal("101"), Decimal("10")),),
             quantity_unit="base_coin",
+            received_timestamp_ms=1_800_000_001_000,
         )
 
 
@@ -145,6 +146,8 @@ def test_orderbook_health_check_samples_full_universe_extremes_and_median(tmp_pa
 
         assert client.requested == ["AUSDT", "CUSDT", "EUSDT"]
         assert result["all_samples_valid"] is True
+        assert all(row["age_ms_at_receive"] == -1_000 for row in result["samples"])
+        assert all(row["clock_skew_ahead_ms"] == 1_000 for row in result["samples"])
         assert all(
             row["quantity_unit_basis"]
             == "cross_endpoint_inference_for_usdt_futures"
