@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 from .models import Candidate, CandidatePair, PullbackEvent
 from .pairing import select_candidate_pair
 from .paper import PaperDatabase, stable_id
 from .signals import (
     DAILY_INTERVAL_MS,
     HOURLY_INTERVAL_MS,
-    make_pullback_event,
     confirm_pullback_event,
+    make_pullback_event,
     hourly_return_zscore,
     replay_donchian_ensemble,
 )
