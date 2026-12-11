@@ -1,70 +1,64 @@
-# Bitget Relative Trend Continuation — Paper Simulation
+# Bitget Relative Trend Continuation — Live Paper Simulation
 
-A public-data-only research and paper-simulation project testing whether **hourly countertrend pullbacks inside persistent daily trends** can improve entry timing for an asynchronous, dollar-neutral long/short perpetual-futures portfolio on Bitget.
+A deterministic, public-data-only live paper simulator for relative trend continuation across Bitget USDT-margined perpetual futures. It is intended to operate like a conventional scheduled paper account with persistent state, explicit entry/exit events, and human-readable performance reports.
 
-**No private API credentials, real orders, testnet orders, transfers, or account actions are part of this project.** A reported paper trade is a deterministic simulation, not an exchange execution.
+**This is not a continuous agentic research factory.** The scheduled process runs one fixed strategy cycle. It does not write code, generate new hypotheses, tune parameters, or change its own rules.
 
-## Strategy question
+No Bitget credentials, private account endpoints, live orders, testnet orders, transfers, or user account actions are used.
 
-When an asset is in a persistent daily uptrend, does waiting for a statistically unusual one-hour decline and a subsequent resumption candle produce better long entries? Does the symmetric rule work for daily downtrends and short entries? Can independently arriving long and short candidates be paired without requiring simultaneous signals?
+## Frozen strategy v0.1
 
-The primary hypothesis combines:
+The exact parameters and event timing are in [docs/STRATEGY_SPEC.md](docs/STRATEGY_SPEC.md). Core rules:
 
-1. A nine-horizon daily Donchian trend ensemble based on the published *Catching Crypto Trends* methodology.
-2. A symmetric short-side adaptation for the market-neutral portfolio. The source paper's main strategy is long-only; the short side is a new adaptation.
-3. A one-hour volatility-standardized countertrend pullback and a subsequent price-resumption confirmation.
-4. Independent long and short candidate queues, with deterministic expiry and asynchronous pairing.
-5. Equal-dollar long/short exposure as the primary portfolio and a covariance-risk-matched inverse-volatility alternative.
-6. Exchange-native taker fees, executable order-book walking, signed funding at actual settlement timestamps, and persistent event-sourced accounting.
+1. Inventory all Bitget futures categories; the initial portfolio trades every active, normal-status, USDT-FUTURES perpetual with USDT quote and margin support. There is no top-N or 256-contract cap. New listings remain visible immediately but are not signal-ready before their warm-up is complete.
+2. Determine daily direction from nine completed-UTC-daily Donchian models with lookbacks 5, 10, 20, 30, 60, 90, 150, 250 and 360 sessions. At least five votes are required for a directional regime.
+3. On completed 1H candles, identify a countertrend return z-score crossing beyond -1 for a long candidate or +1 for a short candidate, using exactly the preceding 2,160 completed hourly returns. Confirm resumption within the next four completed hourly candles.
+4. Keep independent long and short candidate queues. Pair asynchronous candidates only when their event timestamps are no more than four hours apart. Apply deterministic tie-breaks and candidate expiry.
+5. Run two parallel portfolios with the same pair and signal timestamps: (a) equal-dollar exposure, initially 50 USDT long and 50 USDT short from 100 USDT NAV; (b) inverse-volatility sizing, scaled to match the equal-exposure pair's forecast variance, subject to a 2x gross cap. Report any cap shortfall.
+6. Use contract metadata, taker fees, quantity increments, minimums, market-order limits, and executable order-book walking. Both legs must be fully fillable. No mid-price fills or assumed zero costs.
+7. Apply only observed settled funding with an exact settlement-time mark. Current/next funding is not treated as realized cash flow.
+8. Exit both legs if either held asset loses its corresponding five-of-nine daily trend majority. Persist an explicit paired exit request, retry until both legs can be exited from fresh executable books, and never close only one leg.
+9. Do not use a fixed take-profit or maximum holding period. Rebalance only on a new completed UTC daily candle when either leg's notional drifts by at least 20% from target.
 
-The exact parameters, tie-breaks, event times, and exit rules are frozen in docs/STRATEGY_SPEC.md. Any later changes must be versioned as new experiments rather than silently altering this specification.
+The Donchian source paper is long-only and spot-based. A symmetric short side, hourly pullback entry, asynchronous pairing and paired-perpetual portfolio are research adaptations—not a direct replication of the paper's results.
 
-## Initial scope
+## Operating model
 
-- Venue: Bitget public API.
-- Initial trading universe: every active, normal-status **USDT-FUTURES perpetual** contract returned by Bitget. No top-N or arbitrary 256-contract cap.
-- Complete instrument inventory: retain the Bitget product catalogues for USDT-FUTURES, COIN-FUTURES and USDC-FUTURES, including delivery and non-trading rows, with explicit eligibility/exclusion reasons. The initial portfolio trades only USDT-settled linear perpetuals so cash, funding, fees and P&L share one USDT numeraire. Other settlement types require separate conversion and contract-accounting validation before admission.
-- New listings remain in the inventory immediately; they become signal-eligible only when their required histories and model warm-up are available.
-- Starting paper equity: 100 USDT per portfolio path.
-- Primary sizing: 50 USDT target notional long and 50 USDT target notional short at initial NAV; 100% gross exposure.
-- Alternative sizing: inverse-volatility weights scaled to match the primary path's forecast variance, capped at 2.0x gross exposure. A capped path must be labelled risk-unmatched if the target cannot be reached.
-- No fixed maximum holding period and no fixed take-profit in the primary strategy. Winners continue until the trend exit is reached. Daily rebalancing is conditional, not automatic: rebalance only when either leg's notional differs from its target by at least 20%.
+- A single GitHub Actions workflow runs one serialized paper cycle on a five-minute best-effort UTC cadence, with manual dispatch also enabled in GitHub.
+- Each cycle refreshes the full contract catalogue and tickers; incrementally warms candle history; processes only newly completed 1H/1Dutc candles; evaluates candidate queues; processes funding, exits, rebalances and entries; marks positions; and exports reports.
+- SQLite is the canonical account, state, candidate and event ledger. The database is restored from and persisted to the `paper-state` branch. Reports and source remain on `main`.
+- A non-overlapping workflow concurrency group prevents simultaneous state writers. Every event has a stable idempotency key.
+- GitHub-hosted cron is best effort, not a real-time execution guarantee. Reports carry observed timestamps, data age and workflow-run identifiers.
+- CI runs lint and deterministic tests before every paper cycle. A failed cycle reports failure after persisting any valid state and diagnostics.
 
-## Operating principles
+## Paper-state and reporting
 
-- Use completed candles only. Daily trend state updates on completed UTC daily candles; pullback events and confirmation use completed hourly candles.
-- The intended operating cadence is a best-effort five-minute GitHub Actions cycle for monitoring, marking, candidate pairing and execution checks. Hourly signal evaluation and daily trend/portfolio evaluation are idempotent and run only when a new completed candle is available. GitHub-hosted cron is not a real-time guarantee; all reports must show observed timestamps and freshness.
-- Use a single serialized paper-state writer. Persistent event/position/accounting state is canonical on a dedicated state branch; source and human-readable reports live on main.
-- A candidate is never silently overwritten, reused, or paired with a stale signal. Every rejection has a reason.
-- Missing, stale, inconsistent, or unverified market data, contract units, fee rates, funding settlements, or book depth must be represented as unavailable and block the affected trade. Never impute missing costs or fills as zero.
-- Never claim market beta neutrality from equal dollar notionals. Report net dollar exposure and measured BTC/broad-market beta separately.
-- A successful workflow heartbeat, API preflight, or empty-position report is not evidence of strategy profitability.
+The two paper accounts each start with 100 USDT, independently. The simulation publishes:
 
-## Current implementation state
+- `reports/STATUS.md` — live state, open positions, pending exits, recent exit events, closed trade history and both portfolio curves in one status file.
+- `reports/event_ledger.csv` — append-only event history.
+- `reports/trade_history.csv` — entries, exits, fees, funding and realized net P&L.
+- `reports/equity_curve.csv`, `equity_curve.svg` and `drawdown_curve.svg`.
+- `reports/market_universe.csv` and `reports/candidate_queue.csv`.
 
-See STATUS.md. The repository is being established in stages. Do not describe the paper simulation as active or as having opened trades until the Bitget preflight, historical warm-up, state persistence, execution accounting, tests and first successful scheduled cycle have all been verified.
+An unavailable or stale mark remains unavailable; the simulator does not forward-fill it. A blocked exit remains a visible pending pair and is retried in later cycles.
 
-## Documentation
+## Execution-unit convention
 
-- Frozen strategy specification: docs/STRATEGY_SPEC.md
-- Bitget API and data-completeness notes: docs/BITGET_API.md
-- Research and implementation references: docs/RESEARCH_NOTES.md
-- Implementation plan and acceptance criteria: docs/IMPLEMENTATION_PLAN.md
+The adapter uses Bitget's V3 `/api/v3/market/orderbook` endpoint. That schema labels each book level's second field as `quantity` but does not itself spell out the unit. For USDT-FUTURES, the adapter maps it to base-coin quantity using Bitget's documented base-coin unit for futures order quantity and non-COIN futures public-fill size. This is a cross-endpoint consistency inference, not a literal order-book schema declaration; it is recorded as such in code and preflight output. Do not generalize this mapping to COIN-FUTURES.
 
-## Local development
+## Development and operation
 
-Python 3.12 is the reference runtime.
+Python 3.12:
 
-    python -m pip install -e ".[dev]"
-    ruff check .
-    pytest
+```bash
+python -m pip install -e ".[dev]"
+ruff check .
+pytest
+python scripts/bitget_preflight.py --output reports/preflight/bitget-latest.json
+python scripts/paper_cycle.py
+```
 
-The local tests use deterministic fixtures. Run the public-only Bitget preflight separately:
+The paper cycle is deterministic for the same ordered market-data observations and stored state. The live public data stream naturally changes from cycle to cycle. Replaying a duplicate candle, event or funding settlement must not duplicate a trade or cash flow.
 
-    python scripts/bitget_preflight.py --output reports/preflight/bitget-latest.json
-
-The preflight is also available as a manual GitHub Actions workflow. It inventories all product catalogues and samples market-data schemas; it does not create paper positions. The preflight deliberately blocks execution until the Bitget merge-depth quantity unit is explicitly confirmed.
-
-## Research interpretation
-
-The Donchian ensemble is grounded in Zarattini, Pagani and Barbon's 2025 working paper, which studied a long-only cryptocurrency spot/rotational strategy. Applying it to Bitget perpetuals, adding a symmetric short side, hourly pullback entry confirmation, asynchronous long/short pairing, and market-neutral portfolio construction are separate research adaptations. The repository must evaluate each contribution against controls and chronological out-of-sample data; it must not inherit the source paper's performance statistics as its own.
+See [STATUS.md](STATUS.md), [docs/OPERATIONS_CHECKLIST.md](docs/OPERATIONS_CHECKLIST.md), [docs/BITGET_API.md](docs/BITGET_API.md) and [docs/IMPLEMENTATION_PLAN.md](docs/IMPLEMENTATION_PLAN.md).
