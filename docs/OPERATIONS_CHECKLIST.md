@@ -38,7 +38,7 @@ When either held leg no longer has the corresponding five-of-nine daily trend ma
 
 ## Execution-unit note
 
-The current adapter takes depth from Bitget V3 `/api/v3/market/orderbook`. It interprets USDT-FUTURES level quantities as base coin from consistency with documented futures order-quantity and public-fill size conventions. The order-book schema itself does not directly declare a unit. Treat the inference as a tracked assumption and monitor live public samples; if contradictory evidence appears, halt fills rather than guess.
+The current adapter takes depth from Bitget V3 `/api/v3/market/orderbook`. It interprets USDT-FUTURES level quantities as base coin from consistency with documented futures order-quantity and public-fill size conventions. The order-book schema itself does not directly declare a unit. Treat the inference as a tracked assumption and monitor live public samples. Every book also records its local receive timestamp; a candidate pair is blocked if either book is over ten seconds old, more than five seconds ahead of local receive time, malformed, crossed or not fully fillable. If contradictory unit evidence appears, halt fills rather than guess.
 
 ## Performance interpretation
 
