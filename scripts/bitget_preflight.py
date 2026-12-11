@@ -58,7 +58,7 @@ def _check_candle_spacing(
     timestamps = [int(candle.timestamp_ms) for candle in candles]
     gaps = [
         {"from_ms": left, "to_ms": right, "gap_ms": right - left}
-        for left, right in zip(timestamps, timestamps[1:])
+        for left, right in zip(timestamps, timestamps[1:], strict=False)
         if right - left != interval_ms
     ]
     return {
@@ -84,7 +84,13 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
         except Exception as exc:  # report every category failure, do not hide partial inventory
             catalogues[product_type] = []
             catalogue_errors[product_type] = f"{type(exc).__name__}: {exc}"
-            errors.append({"stage": "catalogue", "symbol": product_type, "error": catalogue_errors[product_type]})
+            errors.append(
+                {
+                    "stage": "catalogue",
+                    "symbol": product_type,
+                    "error": catalogue_errors[product_type],
+                }
+            )
 
     inventory, classifications = inventory_contracts(catalogues)
     eligible = [
@@ -188,7 +194,9 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
                     raise ValueError("empty candle response")
             except Exception as exc:
                 item[label] = {"error": f"{type(exc).__name__}: {exc}"}
-                errors.append({"stage": label, "symbol": symbol, "error": item[label]["error"]})
+                errors.append(
+                    {"stage": label, "symbol": symbol, "error": item[label]["error"]}
+                )
 
         try:
             depth = client.get_depth(symbol, "USDT-FUTURES")
@@ -215,7 +223,9 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
             }
         except Exception as exc:
             item["depth"] = {"error": f"{type(exc).__name__}: {exc}"}
-            errors.append({"stage": "depth", "symbol": symbol, "error": item["depth"]["error"]})
+            errors.append(
+                {"stage": "depth", "symbol": symbol, "error": item["depth"]["error"]}
+            )
 
         try:
             current = client.get_current_funding(symbol=symbol)
@@ -230,7 +240,13 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
             }
         except Exception as exc:
             item["current_funding"] = {"error": f"{type(exc).__name__}: {exc}"}
-            errors.append({"stage": "current_funding", "symbol": symbol, "error": item["current_funding"]["error"]})
+            errors.append(
+                {
+                    "stage": "current_funding",
+                    "symbol": symbol,
+                    "error": item["current_funding"]["error"],
+                }
+            )
 
         try:
             rows, next_cursor = client.get_funding_history(
@@ -252,7 +268,13 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
             }
         except Exception as exc:
             item["historical_funding"] = {"error": f"{type(exc).__name__}: {exc}"}
-            errors.append({"stage": "historical_funding", "symbol": symbol, "error": item["historical_funding"]["error"]})
+            errors.append(
+                {
+                    "stage": "historical_funding",
+                    "symbol": symbol,
+                    "error": item["historical_funding"]["error"],
+                }
+            )
 
         sample_reports.append(item)
 
@@ -315,7 +337,8 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
             "result": "PASS" if execution_ready else "BLOCKED",
             "quantity_unit_verified": quantity_unit_verified,
             "reason": (
-                "Depth quantity units require explicit reconciliation before fills can be simulated."
+                "Depth quantity units require explicit reconciliation before fills "
+                "can be simulated."
                 if not quantity_unit_verified
                 else "All preflight conditions passed."
             ),
@@ -323,9 +346,11 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
         "errors": errors,
         "inventory": inventory,
         "notes": [
-            "The sample is a schema diagnostic only and never filters the eligible trading universe.",
+            "The sample is a schema diagnostic only and never filters the eligible "
+            "trading universe.",
             "A current ticker or API success response does not imply executable liquidity.",
-            "Historical funding is limited to the latest 90 days; persist later settlements prospectively.",
+            "Historical funding is limited to the latest 90 days; persist later "
+            "settlements prospectively.",
             "No historical order-book replay or strategy backtest is performed by this preflight.",
             "No paper positions, simulated fills, or financial state are created.",
         ],
