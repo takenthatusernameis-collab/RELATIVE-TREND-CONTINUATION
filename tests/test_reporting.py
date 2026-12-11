@@ -140,6 +140,17 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
         db.set_meta("funding_scanned_through:AAAUSDT", NOW + 3_000)
         db.set_meta("funding_scanned_through:BBBUSDT", NOW + 3_000)
         db.append_shared_event(
+            event_ts=NOW + 2_200,
+            event_type="FUNDING_HISTORY_SCAN_INCOMPLETE",
+            reference_id="funding-scan-recovered:BBBUSDT:test",
+            symbol="BBBUSDT",
+            details={
+                "prior_watermark_ms": NOW + 1_000,
+                "watermark_advanced": False,
+                "retry_required": True,
+            },
+        )
+        db.append_shared_event(
             event_ts=NOW + 2_100,
             event_type="FUNDING_HISTORY_COVERAGE_GAP",
             reference_id="funding-gap:AAAUSDT:test",
@@ -170,6 +181,8 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
         assert "Entry slip (bps)" in status
         assert "Exit slip (bps)" in status
         assert "Funding valuation" in status
+        assert "Closed position rows with complete funding valuation: 2" in status
+        assert "Closed position rows with incomplete funding valuation: 2" in status
         assert "INCOMPLETE:historical_funding_outside_exchange_coverage" in status
         with (report_dir / "trade_history.csv").open(
             newline="", encoding="utf-8"
