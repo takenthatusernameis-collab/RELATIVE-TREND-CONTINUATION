@@ -1,7 +1,7 @@
 # Bitget Relative Trend Continuation — Live Paper Status
 
-- Report timestamp (UTC): 2026-12-11T17:57:23.417000+00:00
-- Workflow run: 48841917697
+- Report timestamp (UTC): 2026-12-11T18:04:38.207000+00:00
+- Workflow run: 48843262356
 - Strategy: v0.1 (frozen)
 - Venue: Bitget public USDT-FUTURES perpetuals
 - Execution mode: public-data-only paper simulation; no real/testnet orders
@@ -11,8 +11,8 @@
 
 | Path | Initial capital | Cash | Latest valid equity | Valid marks | Max observed drawdown | Open legs |
 |---|---:|---:|---:|---:|---:|---:|
-| Equal Exposure | 100.00 | 100.00 | 100.00 | 2 | 0.00% | 0 |
-| Inverse Volatility | 100.00 | 100.00 | 100.00 | 2 | 0.00% | 0 |
+| Equal Exposure | 100.00 | 100.00 | 100.00 | 3 | 0.00% | 0 |
+| Inverse Volatility | 100.00 | 100.00 | 100.00 | 3 | 0.00% | 0 |
 
 ## Current positions and exit state
 
@@ -36,15 +36,30 @@ Closed trades, exit-event history, equity observations and both charts are inten
 
 - Instrument records: 926
 - Eligible USDT perpetuals inventoried: 926
-- Readiness counts: {'HISTORY_PARTIAL': 24, 'HISTORY_PENDING': 886, 'SIGNAL_READY': 16}
-- History-page checkpoints: {'PARTIAL': 29, 'SUCCESS': 710}
-- Pullback candidates: {}
+- Readiness counts: {'HISTORY_PARTIAL': 39, 'HISTORY_PENDING': 866, 'SIGNAL_READY': 21}
+- History-page checkpoints: {'PARTIAL': 71, 'SUCCESS': 1021}
+- Pullback candidates: {'PENDING': 6}
 
-A symbol is tradeable only after complete daily/hourly signal history, current trend-majority confirmation, valid contract metadata and verified executable order-book quantity units. Missing data is never substituted.
+A symbol is eligible for a signal only after complete daily/hourly history, current trend-majority confirmation and valid contract metadata. Candidate entries and exits also require fresh, ordered, non-crossed executable books and full depth for both legs. Missing data is never substituted.
+
+## Recent order-book health
+
+- Latest sample check: 2026-12-11T18:04:38.207000+00:00
+- Eligible-universe coverage: 926
+- Sampling: low_median_high_24h_usdt_turnover
+- All sampled books valid: True
+- Freshness rule: local receive timestamp; accept exchange timestamp up to 5s ahead for bounded clock skew and no more than 10s old
+
+| Symbol | Age at local receipt | Levels (bid / ask) | Result |
+|---|---:|---:|---|
+| SANTOSUSDT | 0.08s | 31 / 38 | CONDITIONAL_VALID |
+| BNCUSDT | 0.08s | 59 / 169 | CONDITIONAL_VALID |
+| BTCUSDT | 0.08s | 1000 / 1000 | CONDITIONAL_VALID |
 
 ## Execution blockers
 
-- Bitget merge-depth quantities are still marked UNVERIFIED. Entry and exit book-walking must remain blocked until an authoritative unit cross-check is recorded. Do not treat ticker prices as simulated fills.
+- Bitget V3 order-book levels contain price and quantity, but the order-book schema does not explicitly name the quantity unit. For USDT-FUTURES, the adapter maps that quantity to base coin using Bitget's documented futures order-quantity and public-fill-size conventions. This is a disclosed cross-endpoint inference, not a literal unit label on the book response.
+- Every candidate pair is independently checked using local book-receive timestamps: no more than 10 seconds old and no more than 5 seconds ahead to allow bounded exchange/local clock skew. Both books must also pass depth ordering, non-crossed-book and full-fill checks.
 - History warm-up is incremental across the full eligible universe. A partial history window is not signal-ready.
 - Historical settled funding is limited to the currently exposed 90-day API window; future settlements are captured prospectively.
 
@@ -58,8 +73,8 @@ A symbol is tradeable only after complete daily/hourly signal history, current t
 
 ## Audit
 
-- Event records: 8
+- Event records: 17
 - Persisted positions: 0
-- Equity rows (both paths): 4
+- Equity rows (both paths): 6
 - No fixed take-profit, maximum holding period or synthetic price fills are used.
 - If either leg loses its five-of-nine daily trend majority, an explicit paired exit event is recorded. Both legs remain open until both executable exit fills are valid; a blocked exit is visible and retried on later five-minute cycles.
