@@ -530,6 +530,7 @@ class PaperDatabase:
     def close_pair(
         self, *, path: str, event_ts: int, exit_prices: Mapping[str, Any],
         exit_fees: Mapping[str, Any], reason: str, reference_id: str,
+        clear_pending_exit: bool = False,
     ) -> None:
         """Close both legs atomically. Missing either leg price closes neither."""
         if path not in PATHS:
@@ -588,6 +589,10 @@ class PaperDatabase:
             db.execute(
                 "UPDATE portfolios SET cash=? WHERE path=?", (str(cash), path)
             )
+            if clear_pending_exit:
+                db.execute(
+                    "DELETE FROM metadata WHERE key=?", (f"pending_exit:{path}",)
+                )
 
     def apply_funding(
         self, *, path: str, position_id: str, event_ts: int,
@@ -832,8 +837,5 @@ class PaperDatabase:
         self.close_pair(
             path=path, event_ts=event_ts, exit_prices=exit_prices,
             exit_fees=exit_fees, reason=reason, reference_id=reference_id,
+            clear_pending_exit=True,
         )
-        self.connection.execute(
-            "DELETE FROM metadata WHERE key=?", (f"pending_exit:{path}",)
-        )
-        self.connection.commit()
