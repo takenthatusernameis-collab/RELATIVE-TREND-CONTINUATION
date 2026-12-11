@@ -291,16 +291,22 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
         for product_type in PRODUCT_TYPES
     )
     endpoint_errors = bool(errors)
+    # The V3 book schema does not itself state the quantity unit. The
+    # adapter uses an explicit cross-endpoint inference for USDT-FUTURES:
+    # order qty and non-COIN public-fill sizes are documented as base coin.
     quantity_unit_verified = False
+    quantity_unit_basis = (
+        "INFERRED_BASE_COIN_FROM_USDT_FUTURES_ORDER_QTY_AND_PUBLIC_FILL_SIZE"
+    )
     execution_ready = (
         not endpoint_errors
         and not missing_tickers
         and all_categories_present
-        and quantity_unit_verified
         and bool(sample_reports)
         and all(
             item.get("depth", {}).get("ordered") is True
             and item.get("depth", {}).get("non_crossed") is True
+            and item.get("depth", {}).get("quantity_unit") == "base_coin"
             and item.get("current_funding", {}).get("schema_valid") is True
             for item in sample_reports
         )
@@ -334,13 +340,17 @@ def run_preflight(output_path: Path) -> dict[str, Any]:
         "deterministic_diagnostic_sample": sample_symbols,
         "sample_reports": sample_reports,
         "execution_readiness": {
-            "result": "PASS" if execution_ready else "BLOCKED",
+            "result": "CONDITIONAL" if execution_ready else "BLOCKED",
             "quantity_unit_verified": quantity_unit_verified,
+            "quantity_unit_basis": quantity_unit_basis,
+            "paper_fill_assumption_enabled": execution_ready,
             "reason": (
-                "Depth quantity units require explicit reconciliation before fills "
-                "can be simulated."
-                if not quantity_unit_verified
-                else "All preflight conditions passed."
+                "V3 order-book quantities are mapped to base coin for USDT-FUTURES "
+                "using the documented futures order-quantity and public-fill-size "
+                "conventions. The order-book schema itself does not name the unit; "
+                "this remains an explicitly disclosed adapter inference."
+                if execution_ready
+                else "One or more catalogue, ticker, depth, candle or funding checks failed."
             ),
         },
         "errors": errors,
