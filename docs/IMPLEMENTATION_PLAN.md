@@ -57,7 +57,7 @@ A failed/partial data call may update diagnostics and successful history pages, 
 - No live or testnet order placement, transfer or exchange-account mutation.
 - No fill from ticker/last price or OHLCV.
 - Both legs use fresh executable depth and matching unit conventions; both fills must be complete.
-- Entry requires both long and short books to be non-crossed, younger than ten seconds, no more than five seconds apart; primary notionals must match within one percent.
+- Entry and exit require both long and short books to be non-crossed, no more than ten seconds old relative to local receipt, and no more than five seconds ahead under the bounded exchange-clock-skew allowance; the two exchange timestamps may differ by no more than five seconds. Primary entry notionals must match within one percent.
 - An exit intent is a pair-level event. Do not close only one leg when the other book is stale, too shallow, malformed or unit-ambiguous.
 - Contract fee/quantity metadata must be present. No zero-cost fallback.
 - Any uncertainty around the order-book quantity unit remains disclosed. Current V3 adapter maps USDT-FUTURES sizes to base coin as a cross-endpoint inference (the order-book schema itself only says `quantity`).
