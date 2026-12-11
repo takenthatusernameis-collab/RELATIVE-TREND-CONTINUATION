@@ -247,6 +247,10 @@ class PaperDatabase:
                  product_type=excluded.product_type, eligible=excluded.eligible,
                  exclusion_reasons=excluded.exclusion_reasons,
                  execution_metadata_complete=excluded.execution_metadata_complete,
+                 readiness=CASE
+                   WHEN excluded.eligible=0 THEN 'EXCLUDED_WITH_REASON'
+                   WHEN instruments.eligible=0 AND excluded.eligible=1 THEN 'HISTORY_PENDING'
+                   ELSE instruments.readiness END,
                  raw_json=excluded.raw_json,last_seen_ts=excluded.last_seen_ts""",
             (
                 symbol, product_type, int(eligible), _json(list(exclusion_reasons)),
@@ -373,7 +377,7 @@ class PaperDatabase:
 
     def ready_symbols(self) -> list[str]:
         rows = self.connection.execute(
-            "SELECT symbol FROM instruments WHERE readiness='SIGNAL_READY' ORDER BY symbol"
+            "SELECT symbol FROM instruments WHERE eligible=1 AND readiness='SIGNAL_READY' ORDER BY symbol"
         ).fetchall()
         return [str(row["symbol"]) for row in rows]
 
