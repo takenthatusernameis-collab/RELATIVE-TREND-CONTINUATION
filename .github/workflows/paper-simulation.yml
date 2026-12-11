@@ -11,7 +11,7 @@ on:
       - ".github/workflows/paper-simulation.yml"
   schedule:
     # First run after the UTC daily candle boundary is 00:02 UTC.
-    - cron: "2-59/5 * * * *"
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
 permissions:
