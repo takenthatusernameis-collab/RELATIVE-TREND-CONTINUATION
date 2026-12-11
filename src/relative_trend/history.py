@@ -412,9 +412,14 @@ class HistoryCollector:
             raise ValueError("now_ms must be positive")
         pages = skipped = written = errors = processed = 0
         for symbol in sorted(set(symbols)):
-            if symbol not in self.db.eligible_symbols():
+            exists = self.db.connection.execute(
+                "SELECT 1 FROM instruments WHERE symbol=?", (symbol,)
+            ).fetchone()
+            if exists is None:
                 errors += 1
                 continue
+            # Held instruments continue to refresh for exit/risk management even
+            # after they cease to qualify for new entries.
             a, b, c, e = self._sync_symbol(symbol, now_ms)
             pages += a
             skipped += b
