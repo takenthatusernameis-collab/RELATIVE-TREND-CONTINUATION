@@ -136,10 +136,12 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
             trades = list(csv.DictReader(handle))
         assert len(trades) == 4
         for trade in trades:
-            assert trade["entry_book_timestamp_ms"] == str(NOW + 900)
-            assert trade["exit_book_timestamp_ms"] in {
-                str(NOW + 1_900), str(NOW + 1_910)
-            }
+            assert trade["entry_book_timestamp_ms"] == str(
+                NOW + (900 if trade["symbol"] == "AAAUSDT" else 910)
+            )
+            assert trade["exit_book_timestamp_ms"] == str(
+                NOW + (1_900 if trade["symbol"] == "AAAUSDT" else 1_910)
+            )
             assert trade["entry_book_received_timestamp_ms"] == str(
                 NOW + (950 if trade["symbol"] == "AAAUSDT" else 960)
             )
