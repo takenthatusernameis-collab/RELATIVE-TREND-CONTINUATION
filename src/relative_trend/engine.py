@@ -125,6 +125,34 @@ def _risk_matched_targets(
     return long_target, short_target, details
 
 
+def _book_fill_audit(book: Any, fill: Fill) -> dict[str, Any]:
+    """Return exchange and local book provenance with the simulated fill."""
+    received_ts = book.received_timestamp_ms
+    return {
+        "book_timestamp_ms": book.timestamp_ms,
+        "book_received_timestamp_ms": received_ts,
+        "book_age_ms_at_receive": (
+            received_ts - book.timestamp_ms if received_ts is not None else None
+        ),
+        "best_bid": str(book.bids[0].price) if book.bids else None,
+        "best_ask": str(book.asks[0].price) if book.asks else None,
+        "bid_levels": len(book.bids),
+        "ask_levels": len(book.asks),
+        "quantity_unit": book.quantity_unit,
+        "quantity_unit_basis": (
+            "cross_endpoint_inference_for_usdt_futures"
+            if book.quantity_unit == "base_coin" else "unresolved"
+        ),
+        "order_side": fill.side,
+        "filled_quantity_base": str(fill.base_quantity),
+        "fill_vwap": str(fill.vwap),
+        "fill_notional_usdt": str(fill.notional_usdt),
+        "taker_fee_usdt": str(fill.fee_usdt),
+        "slippage_bps_vs_snapshot_mid": str(fill.slippage_bps),
+        "fully_filled": fill.fully_filled,
+    }
+
+
 class PaperEngine:
     def __init__(
         self,
@@ -259,6 +287,14 @@ class PaperEngine:
                     "details": {
                         "long_event_ts": pair.long_candidate.event_timestamp_ms,
                         "short_event_ts": pair.short_candidate.event_timestamp_ms,
+                        "execution": {
+                            pair.long_candidate.symbol: _book_fill_audit(
+                                long_book, long_fill
+                            ),
+                            pair.short_candidate.symbol: _book_fill_audit(
+                                short_book, short_fill
+                            ),
+                        },
                         **risk_details,
                     },
                 }
@@ -490,17 +526,16 @@ class PaperEngine:
                         raise ValueError(
                             f"{symbol} rebalance quantity is not fully executable"
                         )
+                    execution_audit = _book_fill_audit(book, fill)
                     adjustments[symbol] = {
                         "new_quantity": target_quantity,
                         "fill_price": fill.vwap,
                         "fee": fill.fee_usdt,
+                        "execution": execution_audit,
                     }
                     fill_details[side] = {
                         "delta_quantity": str(delta),
-                        "order_side": order_side,
-                        "fill_vwap": str(fill.vwap),
-                        "fill_notional": str(fill.notional_usdt),
-                        "fee": str(fill.fee_usdt),
+                        **execution_audit,
                     }
 
                 reference_id = f"{path}:{daily_ts}"
@@ -678,6 +713,14 @@ class PaperEngine:
                     exit_fees={
                         str(long_position["symbol"]): long_fill.fee_usdt,
                         str(short_position["symbol"]): short_fill.fee_usdt,
+                    },
+                    execution_details={
+                        str(long_position["symbol"]): _book_fill_audit(
+                            long_book, long_fill
+                        ),
+                        str(short_position["symbol"]): _book_fill_audit(
+                            short_book, short_fill
+                        ),
                     },
                     reason=str(pending["reason"]),
                     reference_id=str(pending["reference_id"]),
