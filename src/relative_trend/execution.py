@@ -113,17 +113,28 @@ def validate_pair_books(
     now_ms: int,
     max_age_ms: int = 10_000,
     max_skew_ms: int = 5_000,
+    max_future_skew_ms: int = 5_000,
 ) -> None:
     _validate_book(long_book)
     _validate_book(short_book)
     if long_book.quantity_unit != "base_coin" or short_book.quantity_unit != "base_coin":
-        raise ValueError("Bitget depth quantity unit has not been verified as base coin")
+        raise ValueError(
+            "Bitget USDT-FUTURES depth quantity is not mapped to base coin"
+        )
     if long_book.symbol == short_book.symbol:
         raise ValueError("long and short instruments must differ")
     for book in (long_book, short_book):
-        age = now_ms - book.timestamp_ms
-        if age < 0 or age > max_age_ms:
-            raise ValueError("order book is stale or future-dated")
+        received_at = (
+            book.received_timestamp_ms
+            if book.received_timestamp_ms is not None
+            else now_ms
+        )
+        age = received_at - book.timestamp_ms
+        if age < -max_future_skew_ms or age > max_age_ms:
+            raise ValueError(
+                "order book is stale or future-dated beyond the allowed "
+                f"clock-skew tolerance (age_ms={age})"
+            )
     if abs(long_book.timestamp_ms - short_book.timestamp_ms) > max_skew_ms:
         raise ValueError("cross-leg order-book timestamp skew exceeds limit")
 
