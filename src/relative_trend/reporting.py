@@ -141,6 +141,24 @@ def _drawdowns(points: list[tuple[int, float]]) -> list[tuple[int, float]]:
 def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") -> dict[str, str]:
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
     events = db.event_rows()
+    entry_execution: dict[tuple[str, str, str], dict[str, Any]] = {}
+    exit_execution: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for event in events:
+        try:
+            details = json.loads(event["details_json"])
+        except (TypeError, json.JSONDecodeError):
+            details = {}
+        if event["event_type"] == "PAIR_OPENED":
+            execution = details.get("execution", {})
+            entry_execution[(
+                str(event["path"]), str(event["reference_id"]),
+                str(event["symbol"] or ""),
+            )] = dict(execution.get(str(event["symbol"]), {}))
+        elif event["event_type"] == "PAIR_CLOSED":
+            exit_execution[(
+                str(event["path"]), str(details.get("pair_id", "")),
+                str(event["symbol"] or ""),
+            )] = dict(details.get("execution", {}))
     for row in events:
         row["event_time_utc"] = _utc(int(row["event_ts"]))
     _write_csv(
@@ -161,6 +179,12 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
     ]
     trade_rows: list[dict[str, Any]] = []
     for position in positions:
+        key = (
+            str(position["path"]), str(position["pair_id"]),
+            str(position["symbol"]),
+        )
+        entry_exec = entry_execution.get(key, {})
+        exit_exec = exit_execution.get(key, {})
         gross = position["gross_realized_pnl"]
         entry_fee = float(position["entry_fee"])
         exit_fee = float(position["exit_fee"] or 0)
@@ -175,6 +199,20 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
                 **position,
                 "entry_time_utc": _utc(position["entry_ts"]),
                 "exit_time_utc": _utc(position["exit_ts"]),
+                "entry_book_timestamp_ms": entry_exec.get("book_timestamp_ms"),
+                "entry_book_received_timestamp_ms": entry_exec.get(
+                    "book_received_timestamp_ms"
+                ),
+                "entry_slippage_bps": entry_exec.get(
+                    "slippage_bps_vs_snapshot_mid"
+                ),
+                "exit_book_timestamp_ms": exit_exec.get("book_timestamp_ms"),
+                "exit_book_received_timestamp_ms": exit_exec.get(
+                    "book_received_timestamp_ms"
+                ),
+                "exit_slippage_bps": exit_exec.get(
+                    "slippage_bps_vs_snapshot_mid"
+                ),
                 "net_realized_pnl": net,
             }
         )
@@ -184,9 +222,12 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         [
             "position_id", "pair_id", "path", "symbol", "side", "quantity",
             "entry_price", "entry_time_utc", "entry_fee", "entry_notional",
-            "exit_price", "exit_time_utc", "gross_realized_pnl", "exit_fee",
-            "realized_pnl_to_date", "rebalancing_fee", "funding_pnl",
-            "net_realized_pnl", "close_reason", "is_open",
+            "entry_book_timestamp_ms", "entry_book_received_timestamp_ms",
+            "entry_slippage_bps",
+            "exit_price", "exit_time_utc", "exit_fee", "exit_book_timestamp_ms",
+            "exit_book_received_timestamp_ms", "exit_slippage_bps",
+            "gross_realized_pnl", "realized_pnl_to_date", "rebalancing_fee",
+            "funding_pnl", "net_realized_pnl", "close_reason", "is_open",
         ],
     )
 
@@ -344,8 +385,8 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         lines.extend(
             [
                 "| Portfolio | Symbol | Side | Entry (UTC) | Exit (UTC) | "
-                "Gross P&L | Fees | Funding | Net P&L | Exit reason |",
-                "|---|---|---|---|---|---:|---:|---:|---:|---|",
+                "Entry slip (bps) | Exit slip (bps) | Gross P&L | Fees | Funding | Net P&L | Exit reason |",
+                "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---|",
             ]
         )
         for trade in closed_trades:
@@ -358,9 +399,11 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
             lines.append(
                 f"| {trade['path'].replace('_', ' ').title()} | {trade['symbol']} | "
                 f"{trade['side']} | {trade['entry_time_utc']} | "
-                f"{trade['exit_time_utc']} | {_fmt(trade['gross_realized_pnl'], 4)} | "
-                f"{_fmt(fees, 4)} | {_fmt(trade['funding_pnl'], 4)} | "
-                f"{_fmt(net, 4)} | {trade['close_reason']} |"
+                f"{trade['exit_time_utc']} | {_fmt(trade['entry_slippage_bps'], 2)} | "
+                f"{_fmt(trade['exit_slippage_bps'], 2)} | "
+                f"{_fmt(trade['gross_realized_pnl'], 4)} | {_fmt(fees, 4)} | "
+                f"{_fmt(trade['funding_pnl'], 4)} | {_fmt(net, 4)} | "
+                f"{trade['close_reason']} |"
             )
     else:
         lines.append("No closed paper trades yet.")
