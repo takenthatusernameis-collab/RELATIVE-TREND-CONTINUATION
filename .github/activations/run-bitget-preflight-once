@@ -1,1 +1,1 @@
-One-time public-read-only Bitget preflight trigger; rerun after explicit main-branch checkout fix. No orders.
+One-time public-read-only Bitget preflight trigger; workflows now download the exact source archive instead of using Git transport.
