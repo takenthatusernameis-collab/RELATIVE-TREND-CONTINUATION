@@ -115,6 +115,21 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
             },
         )
 
+        db.set_meta("funding_scanned_through:AAAUSDT", NOW + 3_000)
+        db.set_meta("funding_scanned_through:BBBUSDT", NOW + 3_000)
+        db.append_shared_event(
+            event_ts=NOW + 2_100,
+            event_type="FUNDING_HISTORY_COVERAGE_GAP",
+            reference_id="funding-gap:AAAUSDT:test",
+            symbol="AAAUSDT",
+            details={
+                "prior_watermark_ms": NOW + 1_000,
+                "gap_start_exclusive_ms": NOW + 1_000,
+                "gap_end_inclusive_ms": NOW + 1_500,
+                "historical_funding_not_fabricated": True,
+            },
+        )
+
         paths = export_reports(db, now_ms=NOW, workflow_run="test-run")
 
         status = (report_dir / "STATUS.md").read_text(encoding="utf-8")
@@ -130,6 +145,8 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
         assert paths["candidates"].endswith("candidate_queue.csv")
         assert "Entry slip (bps)" in status
         assert "Exit slip (bps)" in status
+        assert "Funding valuation" in status
+        assert "INCOMPLETE:historical_funding_outside_exchange_coverage" in status
         with (report_dir / "trade_history.csv").open(
             newline="", encoding="utf-8"
         ) as handle:
@@ -147,5 +164,13 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
             )
             assert trade["entry_slippage_bps"] in {"1.25", "2.5"}
             assert trade["exit_slippage_bps"] in {"1.75", "2.75"}
+            if trade["symbol"] == "AAAUSDT":
+                assert trade["funding_valuation_status"] == (
+                    "INCOMPLETE:historical_funding_outside_exchange_coverage"
+                )
+                assert trade["net_realized_pnl"] == ""
+            else:
+                assert trade["funding_valuation_status"] == "COMPLETE"
+                assert trade["net_realized_pnl"] != ""
     finally:
         db.close()
