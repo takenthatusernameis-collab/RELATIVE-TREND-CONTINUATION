@@ -153,8 +153,6 @@ class BitgetPublicClient:
         self,
         symbol: str,
         product_type: str = "USDT-FUTURES",
-        *,
-        quantity_unit_confirmed: bool = False,
     ) -> BookSnapshot:
         payload = self.get_json(
             "/api/v2/mix/market/merge-depth",
@@ -190,7 +188,9 @@ class BitgetPublicClient:
             timestamp_ms=timestamp,
             bids=bids,
             asks=asks,
-            quantity_unit="base_coin" if quantity_unit_confirmed else "unverified",
+            # Cross-checked against the separate EXCHANGE-CONVERGENCE Bitget
+            # USDT-M adapter: merge-depth levels are already base-asset units.
+            quantity_unit="base_coin",
         )
 
     def get_history_candles(
