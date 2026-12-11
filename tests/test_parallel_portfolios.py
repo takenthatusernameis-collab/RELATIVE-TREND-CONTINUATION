@@ -1,3 +1,4 @@
+import json
 from decimal import Decimal
 
 import pytest
@@ -23,7 +24,21 @@ def portfolio_payload(long_qty: str, short_qty: str, fee: str = "0.05"):
                 "fee": fee,
             },
         ],
-        "details": {"same_signal": True},
+        "details": {
+            "same_signal": True,
+            "execution": {
+                "AAAUSDT": {
+                    "book_timestamp_ms": 1_800_000_000_010,
+                    "book_received_timestamp_ms": 1_800_000_000_020,
+                    "slippage_bps_vs_snapshot_mid": "1.25",
+                },
+                "BBBUSDT": {
+                    "book_timestamp_ms": 1_800_000_000_030,
+                    "book_received_timestamp_ms": 1_800_000_000_040,
+                    "slippage_bps_vs_snapshot_mid": "2.50",
+                },
+            },
+        },
     }
 
 
@@ -45,7 +60,15 @@ def test_two_portfolio_paths_open_in_one_transaction(tmp_path):
         assert db.cash("equal_exposure") == Decimal("99.90")
         assert db.cash("inverse_volatility") == Decimal("99.90")
         assert {row["pair_id"] for row in db.open_positions()} == {"parallel-pair"}
-        assert len([row for row in db.event_rows() if row["event_type"] == "PAIR_OPENED"]) == 4
+        opened = [
+            row for row in db.event_rows() if row["event_type"] == "PAIR_OPENED"
+        ]
+        assert len(opened) == 4
+        for event in opened:
+            execution = json.loads(event["details_json"])["execution"]
+            assert event["symbol"] in execution
+            assert "book_timestamp_ms" in execution[event["symbol"]]
+            assert "slippage_bps_vs_snapshot_mid" in execution[event["symbol"]]
     finally:
         db.close()
 
