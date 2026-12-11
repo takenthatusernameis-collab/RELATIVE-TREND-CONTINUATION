@@ -1,6 +1,14 @@
 name: Bitget Relative Trend Continuation Paper Simulation
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "scripts/**"
+      - "tests/**"
+      - "pyproject.toml"
+      - ".github/workflows/paper-simulation.yml"
   schedule:
     # First run after the UTC daily candle boundary is 00:02 UTC.
     - cron: "2-59/5 * * * *"
