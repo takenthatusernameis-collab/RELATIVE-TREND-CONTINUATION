@@ -47,7 +47,11 @@ def test_pairing_does_not_require_synchronised_events() -> None:
     now = 1_700_000_000_000
     long = candidate("AAAUSDT", "long", now - 3 * 3_600_000, 7)
     short = candidate("BBBUSDT", "short", now - 3_600_000, 6)
-    pair = select_candidate_pair([long], [short], now_ms=now)
+    pair = select_candidate_pair(
+        [long], [short], now_ms=now,
+        current_long_votes={"AAAUSDT": 7},
+        current_short_votes={"BBBUSDT": 6},
+    )
     assert pair is not None
     assert pair.event_gap_ms == 2 * 3_600_000
 
@@ -57,8 +61,15 @@ def test_pairing_rejects_same_symbol_and_expired_candidate() -> None:
     long = candidate("AAAUSDT", "long", now - 6 * 3_600_000, 7)
     same_symbol_short = candidate("AAAUSDT", "short", now - 5 * 3_600_000, 7)
     fresh_short = candidate("BBBUSDT", "short", now - 5 * 3_600_000, 7)
-    assert select_candidate_pair([long], [same_symbol_short], now_ms=now) is None
-    assert select_candidate_pair([long], [fresh_short], now_ms=now) is None
+    votes = {"AAAUSDT": 7, "BBBUSDT": 7}
+    assert select_candidate_pair(
+        [long], [same_symbol_short], now_ms=now,
+        current_long_votes=votes, current_short_votes=votes,
+    ) is None
+    assert select_candidate_pair(
+        [long], [fresh_short], now_ms=now,
+        current_long_votes=votes, current_short_votes=votes,
+    ) is None
 
 
 def test_pair_ranking_prefers_stronger_weaker_leg_then_smallest_gap() -> None:
@@ -71,7 +82,11 @@ def test_pair_ranking_prefers_stronger_weaker_leg_then_smallest_gap() -> None:
         candidate("BBBUSDT", "short", now - 1_800_000, 7),
         candidate("DDDUSDT", "short", now - 1_800_000, 5),
     ]
-    pair = select_candidate_pair(longs, shorts, now_ms=now)
+    pair = select_candidate_pair(
+        longs, shorts, now_ms=now,
+        current_long_votes={"AAAUSDT": 8, "CCCUSDT": 6},
+        current_short_votes={"BBBUSDT": 7, "DDDUSDT": 5},
+    )
     assert pair is not None
     assert pair.long_candidate.symbol == "AAAUSDT"
     assert pair.short_candidate.symbol == "BBBUSDT"
