@@ -40,7 +40,9 @@ def _record_universe(db: PaperDatabase, client: BitgetPublicClient, now_ms: int)
         counts[product_type] = len(rows)
         for raw in rows:
             classification = classify_contract(raw, product_type=product_type)
-            symbol = classification.symbol or f"__missing_symbol_{stable_id(product_type, raw)[:16]}"
+            symbol = classification.symbol or (
+                f"__missing_symbol_{stable_id(product_type, raw)[:16]}"
+            )
             db.record_catalogue_row(
                 product_type=product_type,
                 symbol=symbol,
