@@ -1,0 +1,1 @@
+candidate_id,symbol,side,event_ts,confirmation_ts,expiry_ts,z_score,event_votes,confirmation_votes,turnover_24h,status,terminal_reason,consumed_pair_id
