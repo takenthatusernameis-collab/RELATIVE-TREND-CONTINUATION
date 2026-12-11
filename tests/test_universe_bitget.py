@@ -67,11 +67,10 @@ def test_inventory_preserves_all_product_catalogue_rows() -> None:
     assert set(row["product_type"] for row in inventory) == set(PRODUCT_TYPES)
 
 
-def test_non_object_catalogue_rows_are_not_silently_discarded() -> None:
+def test_non_object_catalogue_rows_are_not_silently_discarded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = BitgetPublicClient()
-    import pytest
-
-    monkeypatch = pytest.MonkeyPatch()
     monkeypatch.setattr(
         client,
         "get_json",
@@ -79,7 +78,6 @@ def test_non_object_catalogue_rows_are_not_silently_discarded() -> None:
     )
     with pytest.raises(Exception, match="list of objects"):
         client.get_contracts("USDT-FUTURES")
-    monkeypatch.undo()
 
 
 def test_missing_catalogue_is_not_treated_as_empty_universe() -> None:
