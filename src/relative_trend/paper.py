@@ -122,6 +122,8 @@ class PaperDatabase:
             funding_pnl TEXT NOT NULL DEFAULT '0', is_open INTEGER NOT NULL DEFAULT 1,
             exit_price TEXT, exit_ts INTEGER, gross_realized_pnl TEXT,
             exit_fee TEXT, close_reason TEXT,
+            realized_pnl_to_date TEXT NOT NULL DEFAULT '0',
+            rebalancing_fee TEXT NOT NULL DEFAULT '0',
             FOREIGN KEY(path) REFERENCES portfolios(path)
         );
         CREATE INDEX IF NOT EXISTS idx_positions_open
@@ -149,6 +151,19 @@ class PaperDatabase:
             FOREIGN KEY(path) REFERENCES portfolios(path)
         );
         """)
+        position_columns = {
+            row["name"] for row in self.connection.execute(
+                "PRAGMA table_info(positions)"
+            ).fetchall()
+        }
+        if "realized_pnl_to_date" not in position_columns:
+            self.connection.execute(
+                "ALTER TABLE positions ADD COLUMN realized_pnl_to_date TEXT NOT NULL DEFAULT '0'"
+            )
+        if "rebalancing_fee" not in position_columns:
+            self.connection.execute(
+                "ALTER TABLE positions ADD COLUMN rebalancing_fee TEXT NOT NULL DEFAULT '0'"
+            )
         self.connection.commit()
 
     @contextmanager
@@ -714,10 +729,11 @@ class PaperDatabase:
                 if price <= 0 or fee < 0:
                     raise ValueError("exit prices must be positive and fees nonnegative")
                 sign = Decimal(1) if row["side"] == "long" else Decimal(-1)
-                gross_pnl = sign * (price - entry) * qty
-                cash += gross_pnl - fee
-                updates.append((row, price, fee, gross_pnl))
-            for row, price, fee, gross_pnl in updates:
+                closing_pnl = sign * (price - entry) * qty
+                gross_pnl = Decimal(row["realized_pnl_to_date"]) + closing_pnl
+                cash += closing_pnl - fee
+                updates.append((row, price, fee, gross_pnl, closing_pnl))
+            for row, price, fee, gross_pnl, closing_pnl in updates:
                 db.execute(
                     """UPDATE positions SET is_open=0,exit_price=?,exit_ts=?,
                        gross_realized_pnl=?,exit_fee=?,close_reason=? WHERE position_id=?""",
@@ -738,8 +754,13 @@ class PaperDatabase:
                         event_id, event_ts, path, "PAIR_CLOSED", row["symbol"],
                         row["side"], row["quantity"], str(price),
                         str(Decimal(row["quantity"]) * price), str(fee),
-                        str(gross_pnl), reference_id,
-                        _json({"reason": reason, "pair_id": row["pair_id"]}),
+                        str(closing_pnl), reference_id,
+                        _json({
+                            "reason": reason,
+                            "pair_id": row["pair_id"],
+                            "prior_rebalance_realized_pnl": row["realized_pnl_to_date"],
+                            "total_gross_realized_pnl": str(gross_pnl),
+                        }),
                     ),
                 )
             db.execute(
@@ -801,6 +822,97 @@ class PaperDatabase:
         )
         self.connection.commit()
         return event_id
+
+
+    def rebalance_pair(
+        self, *, path: str, event_ts: int,
+        adjustments: Mapping[str, Mapping[str, Any]], reference_id: str,
+    ) -> None:
+        """Resize both legs atomically while retaining the original pair identity."""
+        if path not in PATHS:
+            raise ValueError("unknown paper portfolio path")
+        with self.transaction() as db:
+            rows = db.execute(
+                "SELECT * FROM positions WHERE path=? AND is_open=1 ORDER BY symbol",
+                (path,),
+            ).fetchall()
+            if len(rows) != 2:
+                raise ValueError("rebalancing requires exactly two open legs")
+            if set(adjustments) != {str(row["symbol"]) for row in rows}:
+                raise ValueError("rebalancing requires adjustments for both pair legs")
+            cash = Decimal(
+                db.execute(
+                    "SELECT cash FROM portfolios WHERE path=?", (path,)
+                ).fetchone()["cash"]
+            )
+            for row in rows:
+                symbol = str(row["symbol"])
+                adjustment = adjustments[symbol]
+                old_quantity = Decimal(row["quantity"])
+                old_entry = Decimal(row["entry_price"])
+                new_quantity = _decimal(adjustment["new_quantity"])
+                fee = _decimal(adjustment.get("fee", "0"))
+                if new_quantity <= 0 or fee < 0:
+                    raise ValueError("rebalanced quantity must remain positive and fee nonnegative")
+                delta = new_quantity - old_quantity
+                if delta == 0:
+                    if fee != 0:
+                        raise ValueError("fee cannot be charged without an executed resize")
+                    continue
+                fill_price = _decimal(adjustment["fill_price"])
+                if fill_price <= 0:
+                    raise ValueError("rebalance fill price must be positive")
+                sign = Decimal(1) if row["side"] == "long" else Decimal(-1)
+                realized = Decimal(0)
+                new_entry = old_entry
+                if delta < 0:
+                    reduced_quantity = -delta
+                    realized = sign * (fill_price - old_entry) * reduced_quantity
+                else:
+                    added_quantity = delta
+                    new_entry = (
+                        old_quantity * old_entry + added_quantity * fill_price
+                    ) / new_quantity
+                cash += realized - fee
+                realized_total = Decimal(row["realized_pnl_to_date"]) + realized
+                fee_total = Decimal(row["rebalancing_fee"]) + fee
+                db.execute(
+                    """UPDATE positions SET quantity=?,entry_price=?,
+                       realized_pnl_to_date=?,rebalancing_fee=?
+                       WHERE position_id=?""",
+                    (
+                        str(new_quantity), str(new_entry), str(realized_total),
+                        str(fee_total), row["position_id"],
+                    ),
+                )
+                event_id = stable_id(
+                    path, "POSITION_REBALANCED", reference_id, symbol
+                )
+                db.execute(
+                    """INSERT INTO events(
+                       event_id,event_ts,path,event_type,symbol,side,quantity,
+                       price,notional,fee,pnl,reference_id,details_json
+                       ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        event_id, event_ts, path, "POSITION_REBALANCED",
+                        symbol, row["side"], str(abs(delta)), str(fill_price),
+                        str(abs(delta) * fill_price), str(fee), str(realized),
+                        reference_id,
+                        _json({
+                            "pair_id": row["pair_id"],
+                            "old_quantity": str(old_quantity),
+                            "new_quantity": str(new_quantity),
+                            "old_entry_price": str(old_entry),
+                            "new_entry_price": str(new_entry),
+                            "realized_pnl_to_date": str(realized_total),
+                            "rebalancing_fee_to_date": str(fee_total),
+                        }),
+                    ),
+                )
+            db.execute(
+                "UPDATE portfolios SET cash=? WHERE path=?", (str(cash), path)
+            )
+
 
     def apply_funding(
         self, *, path: str, position_id: str, event_ts: int,
