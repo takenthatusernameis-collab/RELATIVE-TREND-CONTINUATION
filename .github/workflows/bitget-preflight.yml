@@ -1,0 +1,39 @@
+name: "Bitget Public API Preflight — Read Only"
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bitget-public-preflight
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+      - name: Run public-only API preflight
+        id: preflight
+        run: |
+          python scripts/bitget_preflight.py --output reports/preflight/bitget-latest.json
+      - name: Upload preflight evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bitget-public-api-preflight
+          path: reports/preflight/bitget-latest.json
+          if-no-files-found: warn
+          retention-days: 30
