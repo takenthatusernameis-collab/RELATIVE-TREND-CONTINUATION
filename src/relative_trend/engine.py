@@ -34,6 +34,16 @@ def _fee_rate(value: Any, label: str) -> Decimal:
     return result
 
 
+def _positive_decimal(value: Any, label: str) -> Decimal:
+    try:
+        result = Decimal(str(value))
+    except Exception as exc:
+        raise ValueError(f"{label} is missing or not numeric") from exc
+    if not result.is_finite() or result <= 0:
+        raise ValueError(f"{label} must be finite and positive")
+    return result
+
+
 def _contract_row(
     db: PaperDatabase, symbol: str, *, require_eligible: bool = True
 ) -> dict[str, Any]:
