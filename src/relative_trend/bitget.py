@@ -158,43 +158,53 @@ class BitgetPublicClient:
         symbol: str,
         product_type: str = "USDT-FUTURES",
     ) -> BookSnapshot:
+        """Fetch current V3 futures depth using the USDT-FUTURES base-coin convention.
+
+        Bitget's V3 order-book schema calls the level size only "quantity".
+        Its USDT/USDC-Futures order quantity and non-COIN public fill size are
+        documented in base coin; this adapter maps USDT-FUTURES depth sizes to
+        base coin on that cross-endpoint consistency basis. This is an explicit
+        inference, not a unit label emitted by the order-book response.
+        """
+        if product_type != "USDT-FUTURES":
+            raise ValueError(
+                "base-coin depth mapping is enabled only for USDT-FUTURES"
+            )
         payload = self.get_json(
-            "/api/v2/mix/market/merge-depth",
+            "/api/v3/market/orderbook",
             {
+                "category": product_type,
                 "symbol": symbol,
-                "productType": product_type,
-                "limit": "max",
+                "limit": "1000",
             },
         )
         data = payload.get("data")
         if not isinstance(data, dict):
-            raise BitgetAPIError("merge-depth response data is not an object")
+            raise BitgetAPIError("V3 order-book response data is not an object")
         try:
             bids = tuple(
                 BookLevel(
                     price=Decimal(str(row[0])),
                     base_quantity=Decimal(str(row[1])),
                 )
-                for row in data["bids"]
+                for row in data["b"]
             )
             asks = tuple(
                 BookLevel(
                     price=Decimal(str(row[0])),
                     base_quantity=Decimal(str(row[1])),
                 )
-                for row in data["asks"]
+                for row in data["a"]
             )
             timestamp = int(data["ts"])
         except (KeyError, TypeError, ValueError, IndexError) as exc:
-            raise BitgetAPIError(f"invalid merge-depth schema for {symbol}") from exc
+            raise BitgetAPIError(f"invalid V3 order-book schema for {symbol}") from exc
         return BookSnapshot(
             symbol=symbol,
             timestamp_ms=timestamp,
             bids=bids,
             asks=asks,
-            # Bitget's merge-depth schema labels this field only "quantity".
-            # Keep it unverified until a venue-level unit cross-check is recorded.
-            quantity_unit="unverified",
+            quantity_unit="base_coin",
         )
 
     def get_history_candles(
