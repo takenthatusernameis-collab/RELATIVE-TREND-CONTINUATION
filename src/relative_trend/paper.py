@@ -987,11 +987,17 @@ class PaperDatabase:
             return Decimal(0)
         if mark_timestamp_ms != event_ts:
             raise ValueError("funding mark timestamp must equal the settlement timestamp")
+        if event_ts <= int(row["entry_ts"]):
+            return Decimal(0)
+        if row["exit_ts"] is not None and event_ts > int(row["exit_ts"]):
+            return Decimal(0)
         qty = self.position_quantity_at(
             position_id=position_id, timestamp_ms=event_ts
         )
         if qty is None:
-            return Decimal(0)
+            raise ValueError(
+                "position quantity at funding settlement cannot be reconstructed"
+            )
         rate_d = _decimal(rate)
         mark = _decimal(mark_price)
         notional = abs(qty * mark)
