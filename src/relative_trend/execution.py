@@ -1,7 +1,7 @@
 """Deterministic paper execution, portfolio sizing and cash-flow calculations."""
 from __future__ import annotations
 
-from decimal import Decimal, ROUND_DOWN
+from decimal import ROUND_DOWN, Decimal
 from math import isfinite, sqrt
 from typing import Literal
 
