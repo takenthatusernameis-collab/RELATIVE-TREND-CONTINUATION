@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
-
 from .models import Candidate, CandidatePair, PullbackEvent
-from .pairing import discard_expired_candidates, select_candidate_pair
+from .pairing import select_candidate_pair
 from .paper import PaperDatabase, stable_id
 from .signals import (
     DAILY_INTERVAL_MS,
@@ -193,7 +191,6 @@ class SignalProcessor:
                 )
                 expirations += 1
 
-        counts = self.db.candidate_counts()
         return new_events, confirmations, expirations, rejections
 
     def process_symbols(self, symbols: list[str], now_ms: int) -> SignalStats:
