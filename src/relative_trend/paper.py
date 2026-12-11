@@ -709,6 +709,7 @@ class PaperDatabase:
     def close_pair(
         self, *, path: str, event_ts: int, exit_prices: Mapping[str, Any],
         exit_fees: Mapping[str, Any], reason: str, reference_id: str,
+        execution_details: Mapping[str, Mapping[str, Any]] | None = None,
         clear_pending_exit: bool = False,
     ) -> None:
         """Close both legs atomically. Missing either leg price closes neither."""
@@ -768,6 +769,9 @@ class PaperDatabase:
                             "pair_id": row["pair_id"],
                             "prior_rebalance_realized_pnl": row["realized_pnl_to_date"],
                             "total_gross_realized_pnl": str(gross_pnl),
+                            "execution": dict(
+                                (execution_details or {}).get(symbol, {})
+                            ),
                         }),
                     ),
                 )
@@ -914,6 +918,7 @@ class PaperDatabase:
                             "new_entry_price": str(new_entry),
                             "realized_pnl_to_date": str(realized_total),
                             "rebalancing_fee_to_date": str(fee_total),
+                            "execution": dict(adjustment.get("execution") or {}),
                         }),
                     ),
                 )
@@ -1151,10 +1156,12 @@ class PaperDatabase:
     def complete_pair_exit(
         self, *, path: str, event_ts: int, exit_prices: Mapping[str, Any],
         exit_fees: Mapping[str, Any], reason: str, reference_id: str,
+        execution_details: Mapping[str, Mapping[str, Any]] | None = None,
     ) -> None:
         """Atomically close both legs and clear the pending exit marker."""
         self.close_pair(
             path=path, event_ts=event_ts, exit_prices=exit_prices,
             exit_fees=exit_fees, reason=reason, reference_id=reference_id,
+            execution_details=execution_details,
             clear_pending_exit=True,
         )
