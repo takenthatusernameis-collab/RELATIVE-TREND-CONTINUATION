@@ -225,10 +225,9 @@ def run_cycle() -> dict[str, Any]:
         # A pair may be attempted only when both portfolio paths are flat. If
         # one path is open and the other blocked, the same candidates remain
         # available and only the flat path is retried in later cycles.
-        if signal_processor.select_pair(now_ms) is not None:
-            pair = signal_processor.select_pair(now_ms)
-            if pair is not None:
-                stats["entry_attempts"] = engine.attempt_pair_entry(pair, now_ms)
+        pair = signal_processor.select_pair(now_ms)
+        if pair is not None:
+            stats["entry_attempts"] = engine.attempt_pair_entry(pair, now_ms)
         else:
             stats["entry_attempts"] = {}
 
