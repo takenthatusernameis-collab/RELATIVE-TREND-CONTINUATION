@@ -83,7 +83,7 @@ def test_contract_duplicate_within_category_fails_closed() -> None:
         )
 
 
-def test_bitget_merge_depth_quantity_is_base_asset_units(
+def test_bitget_merge_depth_quantity_remains_unverified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client = BitgetPublicClient()
@@ -100,7 +100,7 @@ def test_bitget_merge_depth_quantity_is_base_asset_units(
         },
     )
     book = client.get_depth("BTCUSDT", "USDT-FUTURES")
-    assert book.quantity_unit == "base_coin"
+    assert book.quantity_unit == "unverified"
     assert book.asks[0].base_quantity == Decimal("10.000")
     assert book.bids[0].base_quantity == Decimal("20.000")
 
