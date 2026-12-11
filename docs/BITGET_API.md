@@ -64,6 +64,8 @@ The merge-depth endpoint returns price/quantity levels, a matching-engine timest
 
 Before accepting the size unit, the preflight must compare depth quantity conventions against the relevant product metadata and validate the exchange's base-quantity minimum, size multiplier and maximum market-order quantity. No hardcoded contract multiplier is permitted.
 
+Important unit limitation: the Bitget merge-depth response documents each level as [price, quantity], but does not explicitly name the quantity unit in that response schema. Bitget's contract metadata describes minimum and maximum futures order quantities in base-coin terms, and USDT-futures order quantity is base coin; do not silently assume that the merged-depth quantity uses the same convention. The adapter therefore tags depth quantities as unverified by default, and pair execution rejects unverified books. A reviewed preflight must reconcile the depth levels and contract/order quantity convention before calling get_depth(..., quantity_unit_confirmed=True). Until that explicit verification is completed, the paper simulator must not book a fill.
+
 The execution adapter should:
 - request limit=max for the deepest available public book;
 - preserve raw levels and source timestamp;
