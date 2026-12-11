@@ -77,7 +77,7 @@ def _risk_matched_targets(
     short_by_ts = {c.timestamp_ms: c.close for c in short_rows}
     common = sorted(set(long_by_ts) & set(short_by_ts))
     returns: list[tuple[float, float]] = []
-    for prior_ts, current_ts in zip(common, common[1:]):
+    for prior_ts, current_ts in zip(common, common[1:], strict=False):
         if current_ts - prior_ts != DAY_MS:
             continue
         long_return = long_by_ts[current_ts] / long_by_ts[prior_ts] - 1.0
