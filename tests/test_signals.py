@@ -44,6 +44,40 @@ def test_donchian_short_state_enters_and_ratchets_stop() -> None:
     assert state.trailing_stop is None
 
 
+
+def test_long_stop_is_raised_only_after_surviving_the_current_close() -> None:
+    closes = [10.0, 10.0, 12.0, 11.2]
+    result = replay_donchian_ensemble(
+        candles_from_closes(closes, interval_ms=DAILY_INTERVAL_MS),
+        lookbacks=(2,),
+    )
+    state = result.states[0]
+    assert state.direction == 1
+    assert state.trailing_stop == pytest.approx(11.6)
+
+    next_result = replay_donchian_ensemble(
+        candles_from_closes([*closes, 11.5], interval_ms=DAILY_INTERVAL_MS),
+        lookbacks=(2,),
+    )
+    assert next_result.states[0].direction == 0
+
+
+def test_short_stop_is_lowered_only_after_surviving_the_current_close() -> None:
+    closes = [12.0, 12.0, 10.0, 10.8]
+    result = replay_donchian_ensemble(
+        candles_from_closes(closes, interval_ms=DAILY_INTERVAL_MS),
+        lookbacks=(2,),
+    )
+    state = result.states[0]
+    assert state.direction == -1
+    assert state.trailing_stop == pytest.approx(10.4)
+
+    next_result = replay_donchian_ensemble(
+        candles_from_closes([*closes, 10.5], interval_ms=DAILY_INTERVAL_MS),
+        lookbacks=(2,),
+    )
+    assert next_result.states[0].direction == 0
+
 def test_nine_trend_models_can_become_long() -> None:
     closes = [100.0 + index for index in range(400)]
     result = replay_donchian_ensemble(
