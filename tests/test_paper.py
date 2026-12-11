@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from relative_trend.paper import PaperDatabase, PATHS
+from relative_trend.paper import PATHS, PaperDatabase
 
 
 def make_db(tmp_path):
