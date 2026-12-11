@@ -90,9 +90,9 @@ def inventory_contracts(
             )
             classifications.append(classification)
     symbols = [
-        (row["product_type"], row["symbol"])
-        for row in inventory
-        if row["symbol"]
+        (item["product_type"], str(item["raw"].get("symbol", "")))
+        for item in inventory
+        if item["raw"].get("symbol")
     ]
     if len(symbols) != len(set(symbols)):
         raise ValueError("duplicate symbols within the same Bitget product catalogue")
