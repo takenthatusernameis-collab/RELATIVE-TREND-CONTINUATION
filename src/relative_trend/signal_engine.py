@@ -9,8 +9,8 @@ from .paper import PaperDatabase, stable_id
 from .signals import (
     DAILY_INTERVAL_MS,
     HOURLY_INTERVAL_MS,
-    make_pullback_event,
     hourly_return_zscore,
+    make_pullback_event,
     replay_donchian_ensemble,
 )
 
