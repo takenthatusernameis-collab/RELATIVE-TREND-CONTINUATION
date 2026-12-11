@@ -187,6 +187,10 @@ def simulate_pair_entry(
     )
     if not long_fill.fully_filled or not short_fill.fully_filled:
         raise ValueError("both legs must be fully fillable; pair entry rejected")
+    if long_fill.notional_usdt < long_min_usdt:
+        raise ValueError("long leg's executable notional is below Bitget's minimum")
+    if short_fill.notional_usdt < short_min_usdt:
+        raise ValueError("short leg's executable notional is below Bitget's minimum")
     maximum = max(long_fill.notional_usdt, short_fill.notional_usdt)
     mismatch = abs(long_fill.notional_usdt - short_fill.notional_usdt) / maximum
     if mismatch > mismatch_limit:
