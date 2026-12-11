@@ -4,7 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from .bitget import BitgetPublicClient
 from .models import Candle
@@ -214,7 +215,7 @@ class HistoryCollector:
                 expected = (end - start) // interval_ms
                 if len(candles) != expected or any(
                     right.timestamp_ms - left.timestamp_ms != interval_ms
-                    for left, right in zip(candles, candles[1:])
+                    for left, right in zip(candles, candles[1:], strict=False)
                 ):
                     self.db.connection.execute(
                         """UPDATE history_pages SET status='PARTIAL',
@@ -314,7 +315,7 @@ class HistoryCollector:
             and daily_rows[0].timestamp_ms == daily_start_expected
             and all(
                 b.timestamp_ms - a.timestamp_ms == DAY_MS
-                for a, b in zip(daily_rows, daily_rows[1:])
+                for a, b in zip(daily_rows, daily_rows[1:], strict=False)
             )
             and daily_rows[-1].timestamp_ms == latest_day
         )
@@ -325,7 +326,7 @@ class HistoryCollector:
             and recent_hourly[-1].timestamp_ms == latest_hour
             and all(
                 b.timestamp_ms - a.timestamp_ms == HOUR_MS
-                for a, b in zip(recent_hourly, recent_hourly[1:])
+                for a, b in zip(recent_hourly, recent_hourly[1:], strict=False)
             )
         )
         metadata = self.db.connection.execute(
