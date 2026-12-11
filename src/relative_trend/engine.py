@@ -739,7 +739,7 @@ class PaperEngine:
 
 
     def settle_funding(self, now_ms: int) -> dict[str, int]:
-        """Sync actual settled rates and apply them only with exact settlement marks."""
+        """Sync actual settlements and reconcile marks for open and closed trades."""
         all_positions = [
             dict(row)
             for row in self.db.connection.execute(
@@ -749,13 +749,15 @@ class PaperEngine:
         positions_by_symbol: dict[str, list[dict[str, Any]]] = {}
         for position in all_positions:
             positions_by_symbol.setdefault(str(position["symbol"]), []).append(position)
-        symbols = sorted(positions_by_symbol)
+
         stats = {
-            "symbols": 0, "records": 0, "applied": 0,
-            "missing_marks": 0, "gaps": 0,
+            "symbols": 0,
+            "records": 0,
+            "applied": 0,
+            "missing_marks": 0,
+            "gaps": 0,
         }
-        for symbol in symbols:
-            positions = positions_by_symbol[symbol]
+        for symbol, positions in sorted(positions_by_symbol.items()):
             earliest_entry = min(int(p["entry_ts"]) for p in positions)
             watermark_key = f"funding_scanned_through:{symbol}"
             prior_watermark = int(
@@ -770,16 +772,15 @@ class PaperEngine:
                 default=0,
             )
             has_open_position = any(bool(position["is_open"]) for position in positions)
-            recent_closed_position = (
+            recently_closed = (
                 latest_exit > 0
                 and 0 <= now_ms - latest_exit <= 90 * 24 * 60 * 60 * 1000
             )
             closed_history_not_scanned = latest_exit > prior_watermark
             scan_history = (
-                has_open_position
-                or recent_closed_position
-                or closed_history_not_scanned
+                has_open_position or recently_closed or closed_history_not_scanned
             )
+
             if scan_history:
                 cursor = 1
                 oldest_seen: int | None = None
@@ -787,40 +788,52 @@ class PaperEngine:
                 reached_watermark = False
                 pagination_exhausted = False
                 pagination_error: str | None = None
+
                 while cursor <= 100:
-                rows, next_cursor = self.client.get_funding_history(
-                    category="USDT-FUTURES", symbol=symbol, cursor=cursor, limit=100,
-                )
-                pages += 1
-                stats["records"] += len(rows)
-                parsed_page: list[tuple[int, Decimal, dict[str, Any]]] = []
-                for row in rows:
-                    try:
-                        funding_ts = int(row["fundingRateTimestamp"])
-                        rate = Decimal(str(row["fundingRate"]))
-                    except (KeyError, TypeError, ValueError, ArithmeticError):
-                        self.db.append_shared_event(
-                            event_ts=now_ms,
-                            event_type="FUNDING_RECORD_INVALID",
-                            reference_id=f"{symbol}:{cursor}:{json.dumps(row, sort_keys=True)}",
+                    rows, next_cursor = self.client.get_funding_history(
+                        category="USDT-FUTURES",
+                        symbol=symbol,
+                        cursor=cursor,
+                        limit=100,
+                    )
+                    pages += 1
+                    stats["records"] += len(rows)
+                    parsed_page: list[tuple[int, Decimal, dict[str, Any]]] = []
+                    for raw_row in rows:
+                        try:
+                            funding_ts = int(raw_row["fundingRateTimestamp"])
+                            rate = Decimal(str(raw_row["fundingRate"]))
+                        except (KeyError, TypeError, ValueError, ArithmeticError):
+                            self.db.append_shared_event(
+                                event_ts=now_ms,
+                                event_type="FUNDING_RECORD_INVALID",
+                                reference_id=(
+                                    f"{symbol}:{cursor}:"
+                                    f"{json.dumps(raw_row, sort_keys=True)}"
+                                ),
+                                symbol=symbol,
+                                details={"row": raw_row},
+                            )
+                            continue
+                        if funding_ts <= 0 or not rate.is_finite():
+                            continue
+                        parsed_page.append((funding_ts, rate, raw_row))
+
+                    for funding_ts, rate, raw_row in parsed_page:
+                        if funding_ts > now_ms:
+                            continue
+                        self.db.record_funding_rate(
                             symbol=symbol,
-                            details={"row": row},
+                            funding_ts=funding_ts,
+                            rate=rate,
+                            raw=raw_row,
+                            retrieved_ts=now_ms,
                         )
-                        continue
-                    if funding_ts <= 0 or not rate.is_finite():
-                        continue
-                    parsed_page.append((funding_ts, rate, row))
-                for funding_ts, rate, row in parsed_page:
-                    if funding_ts > now_ms:
-                        continue
-                    self.db.record_funding_rate(
-                        symbol=symbol, funding_ts=funding_ts, rate=rate,
-                        raw=row, retrieved_ts=now_ms,
-                    )
-                    oldest_seen = (
-                        funding_ts if oldest_seen is None
-                        else min(oldest_seen, funding_ts)
-                    )
+                        oldest_seen = (
+                            funding_ts if oldest_seen is None
+                            else min(oldest_seen, funding_ts)
+                        )
+
                     if parsed_page and min(x[0] for x in parsed_page) <= prior_watermark:
                         reached_watermark = True
                         break
@@ -840,67 +853,67 @@ class PaperEngine:
                     cursor = next_number
 
                 if reached_watermark:
-                self.db.set_meta(watermark_key, now_ms)
-            elif pagination_exhausted:
-                # The endpoint has no older pages available. If its oldest
-                # returned settlement is newer than our previous watermark,
-                # retain an explicit coverage-gap event before advancing to
-                # capture future settlements on subsequent cycles.
-                coverage_window_start = now_ms - 90 * 24 * 60 * 60 * 1000
-                if prior_watermark < coverage_window_start:
+                    self.db.set_meta(watermark_key, now_ms)
+                elif pagination_exhausted:
+                    coverage_window_start = now_ms - 90 * 24 * 60 * 60 * 1000
+                    if prior_watermark < coverage_window_start:
+                        stats["gaps"] += 1
+                        self.db.append_shared_event(
+                            event_ts=now_ms,
+                            event_type="FUNDING_HISTORY_COVERAGE_GAP",
+                            reference_id=(
+                                f"{symbol}:{prior_watermark}:{coverage_window_start}"
+                            ),
+                            symbol=symbol,
+                            details={
+                                "oldest_available_settlement_ms": oldest_seen,
+                                "prior_watermark_ms": prior_watermark,
+                                "exchange_history_window_start_ms": coverage_window_start,
+                                "gap_start_exclusive_ms": prior_watermark,
+                                "gap_end_inclusive_ms": coverage_window_start,
+                                "likely_cause": (
+                                    "exchange_historical_funding_window_exhausted"
+                                ),
+                                "historical_funding_not_fabricated": True,
+                            },
+                        )
+                    self.db.set_meta(watermark_key, now_ms)
+                else:
                     stats["gaps"] += 1
                     self.db.append_shared_event(
                         event_ts=now_ms,
-                        event_type="FUNDING_HISTORY_COVERAGE_GAP",
-                        reference_id=f"{symbol}:{prior_watermark}:{coverage_window_start}",
+                        event_type="FUNDING_HISTORY_SCAN_INCOMPLETE",
+                        reference_id=(
+                            f"{symbol}:{prior_watermark}:{now_ms // 3_600_000}"
+                        ),
                         symbol=symbol,
                         details={
-                            "oldest_available_settlement_ms": oldest_seen,
+                            "pages": pages,
+                            "oldest_timestamp_seen": oldest_seen,
                             "prior_watermark_ms": prior_watermark,
-                            "exchange_history_window_start_ms": coverage_window_start,
-                            "gap_start_exclusive_ms": prior_watermark,
-                            "gap_end_inclusive_ms": coverage_window_start,
-                            "likely_cause": "exchange_historical_funding_window_exhausted",
-                            "historical_funding_not_fabricated": True,
+                            "pagination_error": pagination_error,
+                            "page_ceiling_reached": pages >= 100,
+                            "watermark_advanced": False,
+                            "retry_required": True,
                         },
                     )
-                self.db.set_meta(watermark_key, now_ms)
-            else:
-                # A malformed cursor, a non-increasing cursor or the page
-                # ceiling is not evidence that the previous watermark was
-                # reached. Keep the prior watermark so a later cycle retries
-                # the same interval instead of silently losing settlements.
-                stats["gaps"] += 1
-                self.db.append_shared_event(
-                    event_ts=now_ms,
-                    event_type="FUNDING_HISTORY_SCAN_INCOMPLETE",
-                    reference_id=f"{symbol}:{prior_watermark}:{now_ms // 3_600_000}",
-                    symbol=symbol,
-                    details={
-                        "pages": pages,
-                        "oldest_timestamp_seen": oldest_seen,
-                        "prior_watermark_ms": prior_watermark,
-                        "pagination_error": pagination_error,
-                        "page_ceiling_reached": pages >= 100,
-                        "watermark_advanced": False,
-                        "retry_required": True,
-                    },
-                )
                 stats["symbols"] += 1
 
-            # Reconcile stored settlements for both open and recently closed
-            # trades. Closed positions remain eligible until their exit has
-            # been fully scanned and for the exchange's 90-day late-arrival
-            # window; unresolved stored marks are retried even after that.
+            # Reconcile locally stored settlements for every trade. A closed
+            # position remains eligible through its exit timestamp, allowing
+            # delayed mark recovery without altering its historical quantity.
             for position in positions:
                 position_id = str(position["position_id"])
                 entry_ts = int(position["entry_ts"])
                 position_end_ts = (
                     min(now_ms, int(position["exit_ts"]))
-                    if position["exit_ts"] is not None else now_ms
+                    if position["exit_ts"] is not None
+                    else now_ms
                 )
                 records = self.db.funding_records(
-                    symbol, start_ts=entry_ts, end_ts=position_end_ts,
+                    symbol,
+                    start_ts=entry_ts,
+                    end_ts=position_end_ts,
                 )
                 for record in records:
                     funding_ts = int(record["funding_ts"])
@@ -910,8 +923,6 @@ class PaperEngine:
                         funding_ts=funding_ts,
                     ):
                         continue
-                    # The 1m mark candle must open at the exact exchange settlement
-                    # timestamp; using a neighboring candle would fabricate notional.
                     try:
                         mark_candles = self.client.get_history_mark_candles(
                             symbol=symbol,
@@ -956,6 +967,7 @@ class PaperEngine:
                             },
                         )
         return stats
+
 
     def mark_to_market(
         self, *, now_ms: int, tickers: dict[str, dict[str, Any]]
