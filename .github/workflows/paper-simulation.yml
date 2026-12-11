@@ -116,7 +116,7 @@ jobs:
           exit 0
 
       - name: Persist SQLite state and publish reports
-        if: always()
+        if: always() && steps.cycle.outcome != 'skipped'
         env:
           REPOSITORY: ${{ github.repository }}
           SOURCE_SHA: ${{ github.sha }}
