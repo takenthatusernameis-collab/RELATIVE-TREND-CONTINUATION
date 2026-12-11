@@ -156,13 +156,22 @@ def _depth_health_check(
             non_crossed = bool(
                 bids and asks and bids[0].price < asks[0].price
             )
-            age_ms = now_ms - book.timestamp_ms
-            fresh = 0 <= age_ms <= 10_000
+            received_at = (
+                book.received_timestamp_ms
+                if book.received_timestamp_ms is not None
+                else now_ms
+            )
+            age_ms = received_at - book.timestamp_ms
+            max_age_ms = 10_000
+            max_future_skew_ms = 5_000
+            fresh = -max_future_skew_ms <= age_ms <= max_age_ms
             samples.append(
                 {
                     "symbol": symbol,
                     "timestamp_ms": book.timestamp_ms,
-                    "age_ms": age_ms,
+                    "received_timestamp_ms": received_at,
+                    "age_ms_at_receive": age_ms,
+                    "clock_skew_ahead_ms": max(0, -age_ms),
                     "bid_levels": len(bids),
                     "ask_levels": len(asks),
                     "best_bid": str(bids[0].price) if bids else None,
@@ -203,6 +212,10 @@ def _depth_health_check(
         "quantity_unit_basis": (
             "V3 order-book quantity mapped to base coin for USDT-FUTURES; "
             "inferred from official futures order-qty and public-fill-size units"
+        ),
+        "freshness_basis": (
+            "local receive timestamp; accept exchange timestamp up to 5s ahead "
+            "for bounded clock skew and no more than 10s old"
         ),
         "samples": samples,
         "all_samples_valid": bool(samples) and all(
