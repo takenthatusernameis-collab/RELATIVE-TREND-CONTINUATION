@@ -22,13 +22,13 @@ DAY_MS = 86_400_000
 MAX_GROSS_LEVERAGE = 2.0
 
 
-def _positive_decimal(value: Any, label: str) -> Decimal:
+def _fee_rate(value: Any, label: str) -> Decimal:
     try:
         result = Decimal(str(value))
     except Exception as exc:
         raise ValueError(f"{label} is missing or not numeric") from exc
-    if not result.is_finite() or result <= 0:
-        raise ValueError(f"{label} must be finite and positive")
+    if not result.is_finite() or result < 0 or result >= 1:
+        raise ValueError(f"{label} must be finite and in [0, 1)")
     return result
 
 
@@ -270,12 +270,11 @@ class PaperEngine:
 
         # Both sizing paths reuse the same signal, but each must independently
         # open successfully before the pair's candidates are consumed.
-        open_pair_ids = []
-        for path in PATHS:
-            positions = self.db.open_positions(path)
-            if positions:
-                open_pair_ids.extend(str(row["pair_id"]) for row in positions)
-        if all(pair_id in open_pair_ids for _ in PATHS):
+        both_paths_opened = all(
+            any(str(row["pair_id"]) == pair_id for row in self.db.open_positions(path))
+            for path in PATHS
+        )
+        if both_paths_opened:
             self.signals.consume_pair(pair, pair_id)
         return outcome
 
@@ -340,6 +339,7 @@ class PaperEngine:
                 )
                 outcomes[path] = "paired_exit_requested"
             else:
+                by_side = {str(position["side"]): position for position in positions}
                 self.db.append_event(
                     event_ts=now_ms,
                     path=path,
@@ -347,8 +347,8 @@ class PaperEngine:
                     reference_id=f"{path}:{daily_ts}",
                     details={
                         "daily_candle_timestamp_ms": daily_ts,
-                        "long_votes": trends[positions[0]["symbol"]].long_votes,
-                        "short_votes": trends[positions[1]["symbol"]].short_votes,
+                        "long_votes": trends[by_side["long"]["symbol"]].long_votes,
+                        "short_votes": trends[by_side["short"]["symbol"]].short_votes,
                     },
                 )
                 outcomes[path] = "trend_retained"
@@ -358,7 +358,7 @@ class PaperEngine:
 
     def _exit_fee_rate(self, symbol: str) -> Decimal:
         metadata = _contract_row(self.db, symbol)
-        return _positive_decimal(metadata["takerFeeRate"], f"{symbol} taker fee rate")
+        return _fee_rate(metadata["takerFeeRate"], f"{symbol} taker fee rate")
 
     def attempt_pending_exits(self, now_ms: int) -> dict[str, str]:
         """Retry pending paired exits on fresh executable books; never close one leg."""
@@ -374,6 +374,13 @@ class PaperEngine:
             try:
                 long_position = by_side["long"]
                 short_position = by_side["short"]
+                self.db.append_event(
+                    event_ts=now_ms,
+                    path=path,
+                    event_type="EXIT_RETRY",
+                    reference_id=f"{pending['reference_id']}:{now_ms // 300_000}",
+                    details={"reason": pending["reason"], "both_legs_required": True},
+                )
                 long_book = self.client.get_depth(long_position["symbol"])
                 short_book = self.client.get_depth(short_position["symbol"])
                 validate_pair_books(
@@ -413,7 +420,7 @@ class PaperEngine:
                 self.db.record_exit_blocked(
                     path=path,
                     event_ts=now_ms,
-                    reference_id=str(pending["reference_id"]),
+                    reference_id=f"{pending['reference_id']}:{now_ms // 300_000}",
                     reason=reason,
                 )
                 outcomes[path] = f"blocked: {reason}"
