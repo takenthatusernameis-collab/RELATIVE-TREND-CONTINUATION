@@ -171,6 +171,39 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         ],
     )
 
+    coverage_gaps_by_symbol: dict[str, list[tuple[int, int]]] = {}
+    incomplete_scans_by_symbol: dict[str, list[dict[str, Any]]] = {}
+    for event in events:
+        event_type = str(event["event_type"])
+        symbol = str(event["symbol"] or "")
+        if not symbol:
+            continue
+        try:
+            details = json.loads(event["details_json"])
+        except (TypeError, json.JSONDecodeError):
+            details = {}
+        if event_type == "FUNDING_HISTORY_COVERAGE_GAP":
+            start_ts = details.get(
+                "gap_start_exclusive_ms", details.get("prior_watermark_ms")
+            )
+            end_ts = details.get(
+                "gap_end_inclusive_ms",
+                details.get(
+                    "gap_end_exclusive_ms",
+                    details.get("exchange_history_window_start_ms"),
+                ),
+            )
+            try:
+                gap_start, gap_end = int(start_ts), int(end_ts)
+            except (TypeError, ValueError):
+                continue
+            if gap_end > gap_start:
+                coverage_gaps_by_symbol.setdefault(symbol, []).append(
+                    (gap_start, gap_end)
+                )
+        elif event_type == "FUNDING_HISTORY_SCAN_INCOMPLETE":
+            incomplete_scans_by_symbol.setdefault(symbol, []).append(details)
+
     positions = [
         dict(row)
         for row in db.connection.execute(
@@ -190,9 +223,62 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         exit_fee = float(position["exit_fee"] or 0)
         rebalancing_fee = float(position["rebalancing_fee"])
         funding = float(position["funding_pnl"])
+        entry_ts = int(position["entry_ts"])
+        trade_end_ts = (
+            min(now_ms, int(position["exit_ts"]))
+            if position["exit_ts"] is not None else now_ms
+        )
+        symbol = str(position["symbol"])
+        path = str(position["path"])
+        reasons: list[str] = []
+
+        watermark_raw = db.get_meta(f"funding_scanned_through:{symbol}")
+        try:
+            watermark = int(watermark_raw) if watermark_raw is not None else None
+        except (TypeError, ValueError):
+            watermark = None
+        if watermark is None or watermark < trade_end_ts:
+            reasons.append("funding_history_not_scanned_through_trade_end")
+
+        for gap_start, gap_end in coverage_gaps_by_symbol.get(symbol, []):
+            if trade_end_ts > gap_start and entry_ts < gap_end:
+                reasons.append("historical_funding_outside_exchange_coverage")
+                break
+
+        for scan_details in incomplete_scans_by_symbol.get(symbol, []):
+            try:
+                scan_watermark = int(scan_details.get("prior_watermark_ms", 0))
+            except (TypeError, ValueError):
+                scan_watermark = 0
+            if scan_watermark < trade_end_ts:
+                reasons.append("funding_history_scan_incomplete")
+                break
+
+        unapplied_settlements = 0
+        for record in db.funding_records(
+            symbol, start_ts=entry_ts, end_ts=trade_end_ts
+        ):
+            if not db.funding_already_applied(
+                path=path,
+                position_id=str(position["position_id"]),
+                funding_ts=int(record["funding_ts"]),
+            ):
+                unapplied_settlements += 1
+        if unapplied_settlements:
+            reasons.append("observed_settlement_mark_not_applied")
+
+        reasons = list(dict.fromkeys(reasons))
+        if reasons:
+            funding_status = "INCOMPLETE:" + ";".join(reasons)
+        elif bool(position["is_open"]):
+            funding_status = "OPEN_RECONCILED_TO_REPORT_TIME"
+        else:
+            funding_status = "COMPLETE"
+
         net = (
             float(gross) - entry_fee - rebalancing_fee - exit_fee + funding
-            if gross is not None else None
+            if gross is not None and funding_status == "COMPLETE"
+            else None
         )
         trade_rows.append(
             {
@@ -213,6 +299,8 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
                 "exit_slippage_bps": exit_exec.get(
                     "slippage_bps_vs_snapshot_mid"
                 ),
+                "funding_valuation_status": funding_status,
+                "unapplied_funding_settlements": unapplied_settlements,
                 "net_realized_pnl": net,
             }
         )
@@ -227,7 +315,9 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
             "exit_price", "exit_time_utc", "exit_fee", "exit_book_timestamp_ms",
             "exit_book_received_timestamp_ms", "exit_slippage_bps",
             "gross_realized_pnl", "realized_pnl_to_date", "rebalancing_fee",
-            "funding_pnl", "net_realized_pnl", "close_reason", "is_open",
+            "funding_pnl", "funding_valuation_status",
+            "unapplied_funding_settlements", "net_realized_pnl",
+            "close_reason", "is_open",
         ],
     )
 
@@ -386,8 +476,8 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
             [
                 "| Portfolio | Symbol | Side | Entry (UTC) | Exit (UTC) | "
                 "Entry slip (bps) | Exit slip (bps) | Gross P&L | Fees | "
-                "Funding | Net P&L | Exit reason |",
-                "|---|---|---|---|---|---:|---:|---:|---:|---:|---:|---|",
+                "Funding | Funding valuation | Net P&L | Exit reason |",
+                "|---|---|---|---|---|---:|---:|---:|---:|---:|---|---:|---|",
             ]
         )
         for trade in closed_trades:
@@ -403,7 +493,8 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
                 f"{trade['exit_time_utc']} | {_fmt(trade['entry_slippage_bps'], 2)} | "
                 f"{_fmt(trade['exit_slippage_bps'], 2)} | "
                 f"{_fmt(trade['gross_realized_pnl'], 4)} | {_fmt(fees, 4)} | "
-                f"{_fmt(trade['funding_pnl'], 4)} | {_fmt(net, 4)} | "
+                f"{_fmt(trade['funding_pnl'], 4)} | "
+                f"{trade['funding_valuation_status']} | {_fmt(net, 4)} | "
                 f"{trade['close_reason']} |"
             )
     else:
