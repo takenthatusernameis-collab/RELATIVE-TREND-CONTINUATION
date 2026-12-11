@@ -115,6 +115,28 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
             },
         )
 
+        db.record_funding_rate(
+            symbol="BBBUSDT",
+            funding_ts=NOW + 1_500,
+            rate="0",
+            raw={"fundingRateTimestamp": str(NOW + 1_500), "fundingRate": "0"},
+            retrieved_ts=NOW + 2_100,
+        )
+        db.connection.commit()
+        for path in ("equal_exposure", "inverse_volatility"):
+            short_position = db.connection.execute(
+                "SELECT position_id FROM positions WHERE path=? AND symbol=?",
+                (path, "BBBUSDT"),
+            ).fetchone()
+            db.apply_funding(
+                path=path,
+                position_id=str(short_position["position_id"]),
+                event_ts=NOW + 1_500,
+                rate="0",
+                mark_price="50",
+                mark_timestamp_ms=NOW + 1_500,
+            )
+
         db.set_meta("funding_scanned_through:AAAUSDT", NOW + 3_000)
         db.set_meta("funding_scanned_through:BBBUSDT", NOW + 3_000)
         db.append_shared_event(
@@ -173,6 +195,7 @@ def test_status_report_describes_live_v3_book_health_and_exports_coverage(
                 assert trade["net_realized_pnl"] == ""
             else:
                 assert trade["funding_valuation_status"] == "COMPLETE"
+                assert trade["unapplied_funding_settlements"] == "0"
                 assert trade["net_realized_pnl"] != ""
     finally:
         db.close()
