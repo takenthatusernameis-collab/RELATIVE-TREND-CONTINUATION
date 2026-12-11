@@ -163,9 +163,10 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         gross = position["gross_realized_pnl"]
         entry_fee = float(position["entry_fee"])
         exit_fee = float(position["exit_fee"] or 0)
+        rebalancing_fee = float(position["rebalancing_fee"])
         funding = float(position["funding_pnl"])
         net = (
-            float(gross) - entry_fee - exit_fee + funding
+            float(gross) - entry_fee - rebalancing_fee - exit_fee + funding
             if gross is not None else None
         )
         trade_rows.append(
@@ -183,7 +184,8 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
             "position_id", "pair_id", "path", "symbol", "side", "quantity",
             "entry_price", "entry_time_utc", "entry_fee", "entry_notional",
             "exit_price", "exit_time_utc", "gross_realized_pnl", "exit_fee",
-            "funding_pnl", "net_realized_pnl", "close_reason", "is_open",
+            "realized_pnl_to_date", "rebalancing_fee", "funding_pnl",
+            "net_realized_pnl", "close_reason", "is_open",
         ],
     )
 
@@ -335,7 +337,11 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
             ]
         )
         for trade in closed_trades:
-            fees = float(trade["entry_fee"]) + float(trade["exit_fee"] or 0)
+            fees = (
+                float(trade["entry_fee"])
+                + float(trade["rebalancing_fee"])
+                + float(trade["exit_fee"] or 0)
+            )
             net = trade["net_realized_pnl"]
             lines.append(
                 f"| {trade['path'].replace('_', ' ').title()} | {trade['symbol']} | "
