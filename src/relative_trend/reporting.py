@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import html
+import json
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -266,6 +267,17 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
     readiness = db.instrument_counts()
     page_counts = db.page_counts()
     pending_exits = {path: db.pending_exit(path) for path in PATHS}
+    health_event = next(
+        (event for event in reversed(events)
+         if event["event_type"] == "ORDERBOOK_HEALTH_CHECK"),
+        None,
+    )
+    try:
+        orderbook_health = (
+            json.loads(health_event["details_json"]) if health_event else {}
+        )
+    except (TypeError, json.JSONDecodeError):
+        orderbook_health = {}
     now_text = _utc(now_ms)
     lines = [
         "# Bitget Relative Trend Continuation — Live Paper Status",
@@ -388,22 +400,57 @@ def export_reports(db: PaperDatabase, *, now_ms: int, workflow_run: str = "") ->
         f"- History-page checkpoints: {page_counts}",
         f"- Pullback candidates: {db.candidate_counts()}",
         "",
-        "A symbol is tradeable only after complete daily/hourly signal history, current "
-        "trend-majority confirmation, valid contract metadata and verified executable "
-        "order-book quantity units. Missing data is never substituted.",
+        "A symbol is eligible for a signal only after complete daily/hourly history, "
+        "current trend-majority confirmation and valid contract metadata. Candidate "
+        "entries and exits also require fresh, ordered, non-crossed executable books "
+        "and full depth for both legs. Missing data is never substituted.",
         "",
+    ]
+    if orderbook_health:
+        samples = orderbook_health.get("samples", [])
+        lines += [
+            "## Recent order-book health",
+            "",
+            f"- Latest sample check: {_utc(health_event['event_ts'])}",
+            f"- Eligible-universe coverage: {orderbook_health.get('eligible_universe_count', 0)}",
+            f"- Sampling: {orderbook_health.get('sample_method', 'not recorded')}",
+            f"- All sampled books valid: {orderbook_health.get('all_samples_valid', False)}",
+            f"- Freshness rule: {orderbook_health.get('freshness_basis', 'not recorded')}",
+            "",
+            "| Symbol | Age at local receipt | Levels (bid / ask) | Result |",
+            "|---|---:|---:|---|",
+        ]
+        for sample in samples:
+            if "age_ms_at_receive" in sample:
+                age_label = f"{int(sample['age_ms_at_receive']) / 1000:.2f}s"
+            else:
+                age_label = "—"
+            lines.append(
+                f"| {sample.get('symbol', '—')} | {age_label} | "
+                f"{sample.get('bid_levels', '—')} / {sample.get('ask_levels', '—')} | "
+                f"{sample.get('result', 'UNKNOWN')} |"
+            )
+        lines.append("")
+    else:
+        lines += ["## Recent order-book health", "", "No depth samples recorded yet.", ""]
+    lines += [
         "## Execution blockers",
         "",
-        "- Bitget merge-depth quantities are still marked UNVERIFIED. Entry and exit "
-        "book-walking must remain blocked until an authoritative unit cross-check is "
-        "recorded. Do not treat ticker prices as simulated fills.",
+        "- Bitget V3 order-book levels contain price and quantity, but the order-book "
+        "schema does not explicitly name the quantity unit. For USDT-FUTURES, the "
+        "adapter maps that quantity to base coin using Bitget's documented futures "
+        "order-quantity and public-fill-size conventions. This is a disclosed "
+        "cross-endpoint inference, not a literal unit label on the book response.",
+        "- Every candidate pair is independently checked using local book-receive "
+        "timestamps: no more than 10 seconds old and no more than 5 seconds ahead "
+        "to allow bounded exchange/local clock skew. Both books must also pass "
+        "depth ordering, non-crossed-book and full-fill checks.",
         "- History warm-up is incremental across the full eligible universe. A partial "
         "history window is not signal-ready.",
         "- Historical settled funding is limited to the currently exposed 90-day API "
         "window; future settlements are captured prospectively.",
         "",
-        "## Performance reports",
-        "",
+    ]
         "![Equity curve](equity_curve.svg)",
         "",
         "[Combined event ledger](event_ledger.csv) · [Trade history](trade_history.csv) · "
