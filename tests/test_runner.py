@@ -1,5 +1,13 @@
+from decimal import Decimal
+
+from relative_trend.models import BookLevel, BookSnapshot
 from relative_trend.paper import PaperDatabase
-from relative_trend.runner import _record_tickers, _record_universe, _rotation
+from relative_trend.runner import (
+    _depth_health_check,
+    _record_tickers,
+    _record_universe,
+    _rotation,
+)
 from relative_trend.universe import PRODUCT_TYPES
 
 
@@ -101,5 +109,51 @@ def test_rotating_symbol_batches_are_deterministic(tmp_path):
         assert first == values[:3]
         assert second == values[3:6]
         assert third == [values[6], values[0], values[1]]
+    finally:
+        db.close()
+
+
+class FakeDepthClient:
+    def __init__(self) -> None:
+        self.requested: list[str] = []
+
+    def get_depth(self, symbol: str, product_type: str) -> BookSnapshot:
+        assert product_type == "USDT-FUTURES"
+        self.requested.append(symbol)
+        return BookSnapshot(
+            symbol=symbol,
+            timestamp_ms=1_800_000_000_000,
+            bids=(BookLevel(Decimal("100"), Decimal("10")),),
+            asks=(BookLevel(Decimal("101"), Decimal("10")),),
+            quantity_unit="base_coin",
+        )
+
+
+def test_orderbook_health_check_samples_full_universe_extremes_and_median(tmp_path):
+    db = PaperDatabase(tmp_path / "paper.sqlite3")
+    try:
+        symbols = ["AUSDT", "BUSDT", "CUSDT", "DUSDT", "EUSDT"]
+        tickers = {
+            symbol: {"usdtVolume": str((index + 1) * 100)}
+            for index, symbol in enumerate(symbols)
+        }
+        client = FakeDepthClient()
+
+        result = _depth_health_check(
+            db, client, tickers, symbols, 1_800_000_000_000
+        )
+
+        assert client.requested == ["AUSDT", "CUSDT", "EUSDT"]
+        assert result["all_samples_valid"] is True
+        assert all(
+            row["quantity_unit_basis"]
+            == "cross_endpoint_inference_for_usdt_futures"
+            for row in result["samples"]
+        )
+        events = [
+            row for row in db.event_rows()
+            if row["event_type"] == "ORDERBOOK_HEALTH_CHECK"
+        ]
+        assert len(events) == 1
     finally:
         db.close()
