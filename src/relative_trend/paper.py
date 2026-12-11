@@ -743,6 +743,7 @@ class PaperDatabase:
                 cash += closing_pnl - fee
                 updates.append((row, price, fee, gross_pnl, closing_pnl))
             for row, price, fee, gross_pnl, closing_pnl in updates:
+                symbol = str(row["symbol"])
                 db.execute(
                     """UPDATE positions SET is_open=0,exit_price=?,exit_ts=?,
                        gross_realized_pnl=?,exit_fee=?,close_reason=? WHERE position_id=?""",
