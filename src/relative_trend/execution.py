@@ -34,6 +34,51 @@ def round_quantity_down(
     return (amount / step).to_integral_value(rounding=ROUND_DOWN) * step
 
 
+def _quantity_for_target_notional(
+    book: BookSnapshot,
+    *,
+    side: Literal["buy", "sell"],
+    target_notional_usdt: Decimal | str | float,
+    size_multiplier: Decimal | str | float,
+) -> Decimal:
+    """Size a marketable quantity against the executable side of the book.
+
+    The returned quantity is rounded down to the contract increment. Unlike
+    sizing from the mid-price, this accounts for the spread and every visible
+    depth level that the simulated market order will actually consume.
+    """
+    target = _decimal(target_notional_usdt)
+    if target <= ZERO:
+        raise ValueError("target notional must be positive")
+    if side not in ("buy", "sell"):
+        raise ValueError("side must be buy or sell")
+
+    levels = book.asks if side == "buy" else book.bids
+    remaining_notional = target
+    raw_quantity = ZERO
+    for level in levels:
+        level_notional = level.price * level.base_quantity
+        take_notional = min(remaining_notional, level_notional)
+        raw_quantity += take_notional / level.price
+        remaining_notional -= take_notional
+        if remaining_notional <= ZERO:
+            break
+
+    if remaining_notional > ZERO:
+        available = target - remaining_notional
+        raise ValueError(
+            f"{side} order book has insufficient executable depth for target notional "
+            f"(requested={target} USDT, available={available} USDT)"
+        )
+
+    quantity = round_quantity_down(raw_quantity, size_multiplier)
+    if quantity <= ZERO:
+        raise ValueError(
+            f"{side} target notional rounds below one contract quantity increment"
+        )
+    return quantity
+
+
 def _validate_book(book: BookSnapshot) -> None:
     if book.timestamp_ms <= 0 or not book.symbol.strip():
         raise ValueError("book symbol and timestamp are required")
@@ -164,10 +209,18 @@ def simulate_pair_entry(
     if target <= ZERO or mismatch_limit < ZERO or mismatch_limit >= ONE:
         raise ValueError("invalid target notional or mismatch tolerance")
 
-    long_mid = (long_book.bids[0].price + long_book.asks[0].price) / 2
-    short_mid = (short_book.bids[0].price + short_book.asks[0].price) / 2
-    long_qty = round_quantity_down(target / long_mid, long_size_multiplier)
-    short_qty = round_quantity_down(target / short_mid, short_size_multiplier)
+    long_qty = _quantity_for_target_notional(
+        long_book,
+        side="buy",
+        target_notional_usdt=target,
+        size_multiplier=long_size_multiplier,
+    )
+    short_qty = _quantity_for_target_notional(
+        short_book,
+        side="sell",
+        target_notional_usdt=target,
+        size_multiplier=short_size_multiplier,
+    )
 
     long_min_qty = _decimal(long_min_trade_num)
     short_min_qty = _decimal(short_min_trade_num)
@@ -175,10 +228,10 @@ def simulate_pair_entry(
     short_min_usdt = _decimal(short_min_trade_usdt)
     long_max_qty = _decimal(long_max_market_order_qty)
     short_max_qty = _decimal(short_max_market_order_qty)
-    if long_qty < long_min_qty or long_qty * long_mid < long_min_usdt:
-        raise ValueError("long leg is below Bitget's minimum quantity or notional")
-    if short_qty < short_min_qty or short_qty * short_mid < short_min_usdt:
-        raise ValueError("short leg is below Bitget's minimum quantity or notional")
+    if long_qty < long_min_qty:
+        raise ValueError("long leg is below Bitget's minimum quantity")
+    if short_qty < short_min_qty:
+        raise ValueError("short leg is below Bitget's minimum quantity")
     if long_max_qty > ZERO and long_qty > long_max_qty:
         raise ValueError("long leg exceeds Bitget's maximum market-order quantity")
     if short_max_qty > ZERO and short_qty > short_max_qty:
@@ -205,7 +258,12 @@ def simulate_pair_entry(
     maximum = max(long_fill.notional_usdt, short_fill.notional_usdt)
     mismatch = abs(long_fill.notional_usdt - short_fill.notional_usdt) / maximum
     if mismatch > mismatch_limit:
-        raise ValueError("rounded executable long/short notionals are not sufficiently matched")
+        raise ValueError(
+            "executable pair notionals exceed mismatch tolerance "
+            f"(long={long_fill.notional_usdt} USDT, "
+            f"short={short_fill.notional_usdt} USDT, "
+            f"mismatch={mismatch:.4%}, limit={mismatch_limit:.4%})"
+        )
     return long_fill, short_fill
 
 
@@ -347,16 +405,22 @@ def simulate_pair_entry_targets(
         if mismatch_limit < ZERO or mismatch_limit >= ONE:
             raise ValueError("notional mismatch tolerance must be in [0,1)")
 
-    mid_prices = (
-        (long_book.bids[0].price + long_book.asks[0].price) / 2,
-        (short_book.bids[0].price + short_book.asks[0].price) / 2,
-    )
     steps = (
         _decimal(long_size_multiplier), _decimal(short_size_multiplier)
     )
     quantities = (
-        round_quantity_down(targets[0] / mid_prices[0], steps[0]),
-        round_quantity_down(targets[1] / mid_prices[1], steps[1]),
+        _quantity_for_target_notional(
+            long_book,
+            side="buy",
+            target_notional_usdt=targets[0],
+            size_multiplier=steps[0],
+        ),
+        _quantity_for_target_notional(
+            short_book,
+            side="sell",
+            target_notional_usdt=targets[1],
+            size_multiplier=steps[1],
+        ),
     )
     minimum_quantities = (
         _decimal(long_min_trade_num), _decimal(short_min_trade_num)
@@ -374,8 +438,6 @@ def simulate_pair_entry_targets(
         quantity = quantities[index]
         if quantity < minimum_quantities[index]:
             raise ValueError(f"{label} leg is below Bitget's minimum quantity")
-        if quantity * mid_prices[index] < minimum_notionals[index]:
-            raise ValueError(f"{label} leg is below Bitget's minimum notional")
         if maximum_quantities[index] > ZERO and quantity > maximum_quantities[index]:
             raise ValueError(f"{label} leg exceeds Bitget's maximum market-order quantity")
 
@@ -398,5 +460,11 @@ def simulate_pair_entry_targets(
         maximum = max(long_fill.notional_usdt, short_fill.notional_usdt)
         mismatch = abs(long_fill.notional_usdt - short_fill.notional_usdt) / maximum
         if mismatch > mismatch_limit:
-            raise ValueError("executable equal-exposure pair notionals exceed mismatch tolerance")
+            raise ValueError(
+                "executable equal-exposure pair notionals exceed mismatch tolerance "
+                f"(long={long_fill.notional_usdt} USDT, "
+                f"short={short_fill.notional_usdt} USDT, "
+                f"mismatch={mismatch:.4%}, limit={mismatch_limit:.4%}, "
+                f"targets={targets[0]}/{targets[1]} USDT)"
+            )
     return long_fill, short_fill
